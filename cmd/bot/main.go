@@ -12,14 +12,36 @@ type Config struct {
 	BotToken string `yaml:"bot_token"`
 }
 
-func main() {
-	// Загрузка конфига (для теста берём токен из переменной окружения или файла)
-	token := os.Getenv("TELEGRAM_TOKEN")
-	if token == "" {
-		log.Fatal("Укажите TELEGRAM_TOKEN в переменных окружения или config.yaml")
+func loadConfig(path string) (*Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
 	}
 
-	bot, err := tgbotapi.NewBotAPI(token)
+	var cfg Config
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		return nil, err
+	}
+
+	return &cfg, nil
+}
+
+func main() {
+	// Пытаемся загрузить конфиг из файла
+	cfg, err := loadConfig("config.yaml")
+	if err != nil {
+		log.Printf("Не удалось загрузить config.yaml: %v", err)
+		log.Println("Используем TELEGRAM_TOKEN из переменной окружения")
+		
+		token := os.Getenv("TELEGRAM_TOKEN")
+		if token == "" {
+			log.Fatal("Укажите TELEGRAM_TOKEN в config.yaml или переменной окружения")
+		}
+		
+		cfg = &Config{BotToken: token}
+	}
+
+	bot, err := tgbotapi.NewBotAPI(cfg.BotToken)
 	if err != nil {
 		log.Panic(err)
 	}
