@@ -76,3 +76,66 @@ func BackupDB(dbPath, backupDir string) (string, error) {
 	// Копирование через sqlite3 или io — см. handlers
 	return name, nil
 }
+
+type ClientInfo struct {
+	Email      string
+	Enable     bool
+	ExpiryTime int64
+	TotalGB    int64
+	Up         int64
+	Down       int64
+	Inbound    string
+	LastOnline string
+}
+
+func GetClientByEmail(db *sql.DB, email string) (*ClientInfo, error) {
+	query := `
+		SELECT c.email, c.enable, c.expiry_time, c.total_gb, c.up, c.down, 
+			   i.remark as inbound_name
+		FROM xray_client_stats c
+		LEFT JOIN xray_inbounds i ON c.inbound_id = i.id
+		WHERE c.email = ?
+	`
+	var c ClientInfo
+	err := db.QueryRow(query, email).Scan(&c.Email, &c.Enable, &c.ExpiryTime, 
+		&c.TotalGB, &c.Up, &c.Down, &c.Inbound)
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+func SearchClientsByEmail(db *sql.DB, query string) ([]ClientInfo, error) {
+	sql := `
+		SELECT c.email, c.enable, c.expiry_time, c.total_gb, c.up, c.down, i.remark
+		FROM xray_client_stats c
+		LEFT JOIN xray_inbounds i ON c.inbound_id = i.id
+		WHERE c.email LIKE ?
+		ORDER BY c.email
+		LIMIT 20
+	`
+	rows, err := db.Query(sql, "%"+query+"%")
+	if err != nil { return nil, err }
+	defer rows.Close()
+	
+	var clients []ClientInfo
+	for rows.Next() {
+		var c ClientInfo
+		if err := rows.Scan(&c.Email, &c.Enable, &c.ExpiryTime, 
+			&c.TotalGB, &c.Up, &c.Down, &c.Inbound); err == nil {
+			clients = append(clients, c)
+		}
+	}
+	return clients, nil
+}
+
+func UpdateClientExpiry(db *sql.DB, email string, expiryMs int64) error {
+	_, err := db.Exec("UPDATE xray_client_stats SET expiry_time = ? WHERE email = ?", 
+		expiryMs, email)
+	return err
+}
+
+func ResetClientTraffic(db *sql.DB, email string) error {
+	_, err := db.Exec("UPDATE xray_client_stats SET up=0, down=0 WHERE email = ?", email)
+	return err
+}
