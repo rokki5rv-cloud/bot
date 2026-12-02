@@ -1,134 +1,116 @@
 #!/bin/bash
-
 set -e
 
-# Цвета для вывода
+# Цвета
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
-NC='\033[0m' # No Color
+CYAN='\033[0;36m'
+NC='\033[0m'
 
-# Переменные
 REPO="rokki5rv-cloud/bot"
 BINARY_NAME="xui-bot"
 INSTALL_DIR="/opt/xui-bot"
 CONFIG_DIR="/etc/xui-bot"
 SERVICE_NAME="xui-bot"
-SYSTEMD_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 
-# Функция вывода
-log_info() {
-    echo -e "${BLUE}[INFO]${NC} $1"
-}
+echo -e "${CYAN}╔════════════════════════════════════════════╗${NC}"
+echo -e "${CYAN}║     Установка xui Telegram Bot v1.2.0      ║${NC}"
+echo -e "${CYAN}╚════════════════════════════════════════════╝${NC}"
+echo ""
 
-log_success() {
-    echo -e "${GREEN}[SUCCESS]${NC} $1"
-}
-
-log_warn() {
-    echo -e "${YELLOW}[WARNING]${NC} $1"
-}
-
-log_error() {
-    echo -e "${RED}[ERROR]${NC} $1"
-}
-
-# Проверка прав root
+# Проверка root
 if [ "$EUID" -ne 0 ]; then
-    log_error "Этот скрипт должен быть запущен от имени root"
-    echo "Используйте: sudo bash install.sh"
+    echo -e "${RED}❌ Запустите от root (sudo bash install.sh)${NC}"
     exit 1
 fi
 
-log_info "🚀 Начинаем установку ${BINARY_NAME}..."
+# Меню ввода токена
+echo -e "${YELLOW}📱 Шаг 1: Настройка Telegram бота${NC}"
+echo ""
+echo "1. Откройте @BotFather в Telegram"
+echo "2. Отправьте /newbot и следуйте инструкциям"
+echo "3. Скопируйте токен (формат: 123456789:ABC...)"
+echo ""
+read -p "Вставьте токен бота: " BOT_TOKEN
 
-# Определение архитектуры
+if [ -z "$BOT_TOKEN" ]; then
+    echo -e "${RED}❌ Токен не может быть пустым${NC}"
+    exit 1
+fi
+
+echo ""
+echo -e "${YELLOW}👤 Шаг 2: Настройка администратора${NC}"
+echo ""
+echo "1. Откройте @userinfobot в Telegram"
+echo "2. Отправьте /start"
+echo "3. Скопируйте ваш ID (число)"
+echo ""
+read -p "Введите ваш Telegram ID: " ADMIN_ID
+
+if [ -z "$ADMIN_ID" ]; then
+    echo -e "${RED}❌ ID не может быть пустым${NC}"
+    exit 1
+fi
+
+# Проверка архитектуры
 ARCH=$(uname -m)
 case $ARCH in
     x86_64)  GOARCH="amd64" ;;
     aarch64) GOARCH="arm64" ;;
-    armv7l)  GOARCH="arm" ;;
-    *)       log_error "Неподдерживаемая архитектура: $ARCH"; exit 1 ;;
+    *)       echo -e "${RED}❌ Неподдерживаемая архитектура: $ARCH${NC}"; exit 1 ;;
 esac
 
-log_info "📦 Архитектура: ${GOARCH}"
+echo ""
+echo -e "${BLUE}📦 Архитектура: ${GOARCH}${NC}"
+echo -e "${BLUE}📥 Загрузка последней версии...${NC}"
 
 # Создание директорий
-mkdir -p "$INSTALL_DIR"
-mkdir -p "$CONFIG_DIR"
+mkdir -p "$INSTALL_DIR" "$CONFIG_DIR"
 
-# Скачивание последней версии
-log_info "📥 Загрузка последней версии из GitHub..."
-LATEST_RELEASE_URL="https://api.github.com/repos/${REPO}/releases/latest"
-DOWNLOAD_URL=$(curl -s "$LATEST_RELEASE_URL" | grep "browser_download_url.*linux-${GOARCH}\"" | cut -d '"' -f 4)
+# Скачивание
+LATEST_URL=$(curl -s "https://api.github.com/repos/$REPO/releases/latest" | grep "browser_download_url.*linux-$GOARCH\"" | cut -d '"' -f 4)
 
-if [ -z "$DOWNLOAD_URL" ]; then
-    log_error "Не удалось найти релиз для архитектуры ${GOARCH}"
-    log_error "Проверьте: https://github.com/${REPO}/releases"
+if [ -z "$LATEST_URL" ]; then
+    echo -e "${RED}❌ Релиз не найден. Проверьте: https://github.com/$REPO/releases${NC}"
     exit 1
 fi
 
-log_info "📡 URL загрузки: ${DOWNLOAD_URL}"
+curl -L "$LATEST_URL" -o "/tmp/$BINARY_NAME"
+chmod +x "/tmp/$BINARY_NAME"
+mv "/tmp/$BINARY_NAME" "$INSTALL_DIR/$BINARY_NAME"
 
-# Скачивание бинарника
-TEMP_FILE=$(mktemp)
-curl -L "$DOWNLOAD_URL" -o "$TEMP_FILE"
+echo -e "${GREEN}✅ Бинарник установлен${NC}"
 
-if [ $? -ne 0 ]; then
-    log_error "Ошибка при скачивании бинарника"
-    rm -f "$TEMP_FILE"
-    exit 1
-fi
+# Создание конфига
+cat > "$CONFIG_DIR/config.yaml" << CFGEOF
+bot_token: "$BOT_TOKEN"
 
-# Установка бинарника
-chmod +x "$TEMP_FILE"
-mv "$TEMP_FILE" "${INSTALL_DIR}/${BINARY_NAME}"
+admin_ids:
+  - $ADMIN_ID
 
-log_success "Бинарник установлен в ${INSTALL_DIR}/${BINARY_NAME}"
-
-# Создание конфигурации
-if [ ! -f "${CONFIG_DIR}/config.yaml" ]; then
-    log_info "⚙️  Создание конфигурации по умолчанию..."
-    cat > "${CONFIG_DIR}/config.yaml" << 'CFGEOF'
-# Конфигурация xui-bot
-# Получите токен у @BotFather в Telegram
-
-bot_token: "ВСТАВЬТЕ_СЮДА_ТОКЕН_ОТ_BOTFATHER"
-
-# Настройки базы данных 3x-ui
 database:
-  type: "sqlite"  # sqlite или mysql
+  type: "sqlite"
   sqlite:
     path: "/etc/x-ui/db/x-ui.db"
-  mysql:
-    host: "localhost"
-    port: 3306
-    user: "xui"
-    password: "password"
-    dbname: "xui"
 
-# Настройки Xray
 xray:
   config_path: "/usr/local/x-ui/bin/config.json"
   restart_command: "systemctl restart x-ui"
 
-# Настройки сервера
 server:
-  address: "your-server.com"
+  address: "localhost"
   port: 443
 CFGEOF
-    
-    log_warn "⚠️  ВАЖНО: Отредактируйте конфигурацию!"
-    log_warn "   nano ${CONFIG_DIR}/config.yaml"
-    log_warn "   Укажите токен бота и настройки БД"
-else
-    log_info "⚙️  Конфигурация уже существует, пропускаем создание"
-fi
 
-# Создание systemd сервиса
-log_info "🔧 Создание systemd сервиса..."
-cat > "$SYSTEMD_FILE" << SVCEOF
+echo -e "${GREEN}✅ Конфигурация создана${NC}"
+
+# Симлинк
+ln -sf "$CONFIG_DIR/config.yaml" "$INSTALL_DIR/config.yaml"
+
+# Systemd сервис
+cat > /etc/systemd/system/$SERVICE_NAME.service << SVCEOF
 [Unit]
 Description=xui Telegram Bot
 After=network.target
@@ -136,8 +118,8 @@ After=network.target
 [Service]
 Type=simple
 User=root
-WorkingDirectory=${INSTALL_DIR}
-ExecStart=${INSTALL_DIR}/${BINARY_NAME}
+WorkingDirectory=$INSTALL_DIR
+ExecStart=$INSTALL_DIR/$BINARY_NAME
 Restart=always
 RestartSec=10
 StandardOutput=journal
@@ -147,30 +129,28 @@ StandardError=journal
 WantedBy=multi-user.target
 SVCEOF
 
-# Перезагрузка systemd
 systemctl daemon-reload
-systemctl enable "$SERVICE_NAME"
+systemctl enable $SERVICE_NAME
 
-log_success "✅ Установка завершена!"
 echo ""
-echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo "📝 Следующие шаги:"
+echo -e "${CYAN}╔════════════════════════════════════════════╗${NC}"
+echo -e "${CYAN}║          ✅ Установка завершена!           ║${NC}"
+echo -e "${CYAN}╚════════════════════════════════════════════╝${NC}"
 echo ""
-echo "1. Отредактируйте конфигурацию:"
-echo "   nano ${CONFIG_DIR}/config.yaml"
+echo -e "${GREEN}📝 Следующие шаги:${NC}"
 echo ""
-echo "2. Запустите бота:"
-echo "   systemctl start ${SERVICE_NAME}"
+echo "  1. Запустить бота:"
+echo -e "     ${CYAN}systemctl start $SERVICE_NAME${NC}"
 echo ""
-echo "3. Проверьте статус:"
-echo "   systemctl status ${SERVICE_NAME}"
+echo "  2. Проверить статус:"
+echo -e "     ${CYAN}systemctl status $SERVICE_NAME${NC}"
 echo ""
-echo "4. Просмотр логов в реальном времени:"
-echo "   journalctl -u ${SERVICE_NAME} -f"
+echo "  3. Просмотр логов:"
+echo -e "     ${CYAN}journalctl -u $SERVICE_NAME -f${NC}"
 echo ""
-echo "5. Остановка бота:"
-echo "   systemctl stop ${SERVICE_NAME}"
+echo "  4. Открыть бота в Telegram:"
+echo -e "     ${CYAN}https://t.me/$(echo $BOT_TOKEN | cut -d: -f1 | sed 's/[0-9]*//')${NC}"
 echo ""
-echo "6. Удаление бота:"
-echo "   curl -sSL https://raw.githubusercontent.com/${REPO}/main/scripts/uninstall.sh | bash"
-echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+echo -e "${YELLOW}⚠️  Для удаления выполните:${NC}"
+echo "  curl -sSL https://raw.githubusercontent.com/$REPO/main/scripts/uninstall.sh | bash"
+echo ""
