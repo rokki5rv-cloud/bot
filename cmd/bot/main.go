@@ -236,7 +236,7 @@ func showMain(chatID int64, cfg *Config) {
 
 	msg := tgbotapi.NewMessage(chatID, text)
 	msg.ParseMode = "HTML"
-	msg.ReplyMarkup = mainKeyboard()
+	msg.ReplyMarkup = &mainKeyboard()
 	botAPI.Send(msg)
 }
 
@@ -307,12 +307,12 @@ func showClientInfo(chatID int64, msgID int, email string, cfg *Config) {
 	if msgID > 0 {
 		msg := tgbotapi.NewEditMessageText(chatID, msgID, text)
 		msg.ParseMode = "HTML"
-		msg.ReplyMarkup = clientKeyboard(email)
+		msg.ReplyMarkup = &clientKeyboard(email)
 		botAPI.Send(msg)
 	} else {
 		msg := tgbotapi.NewMessage(chatID, text)
 		msg.ParseMode = "HTML"
-		msg.ReplyMarkup = clientKeyboard(email)
+		msg.ReplyMarkup = &clientKeyboard(email)
 		botAPI.Send(msg)
 	}
 }
@@ -349,14 +349,14 @@ func clientKeyboard(email string) tgbotapi.InlineKeyboardMarkup {
 func showServer(chatID int64, msgID int) {
 	text := "<b>🖥 Сервер</b>\n\n✅ <b>Состояние:</b> работает\n🟢 <b>Онлайн</b>"
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, text)
-	msg.ReplyMarkup = backKeyboard()
+	msg.ReplyMarkup = &backKeyboard()
 	botAPI.Send(msg)
 }
 
 func showClientsMenu(chatID int64, msgID int) {
 	text := "<b>👥 Клиенты</b>"
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, text)
-	msg.ReplyMarkup = tgbotapi.NewInlineKeyboardMarkup(
+	msg.ReplyMarkup = &tgbotapi.NewInlineKeyboardMarkup(
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("👥 Все клиенты", "all_clients")),
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("➕ Новый клиент", "new_client")),
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("📢 Рассылка", "broadcast")),
@@ -368,7 +368,7 @@ func showClientsMenu(chatID int64, msgID int) {
 func showTrafficMenu(chatID int64, msgID int) {
 	text := "<b>🚦 Трафик</b>"
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, text)
-	msg.ReplyMarkup = tgbotapi.NewInlineKeyboardMarkup(
+	msg.ReplyMarkup = &tgbotapi.NewInlineKeyboardMarkup(
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("📊 Топ по трафику", "top_traffic")),
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("⚠️ Скоро конец", "expiring")),
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("⬅️ Back", "back")),
@@ -379,7 +379,7 @@ func showTrafficMenu(chatID int64, msgID int) {
 func showMaintenanceMenu(chatID int64, msgID int) {
 	text := "<b>⚙️ Обслуживание</b>"
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, text)
-	msg.ReplyMarkup = tgbotapi.NewInlineKeyboardMarkup(
+	msg.ReplyMarkup = &tgbotapi.NewInlineKeyboardMarkup(
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("💾 Бэкап БД", "backup")),
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("📄 Лог банов", "banlog")),
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("♻️ Restart Xray", "xray_restart")),
