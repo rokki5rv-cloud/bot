@@ -2,13 +2,31 @@
 set -e
 
 # ═══════════════════════════════════════════
-#  Если запущен через pipe (curl | bash) —
-#  скачать себя в /tmp и перезапустить
+#  VERBOSE MODE — вывод каждого шага с временем
+# ═══════════════════════════════════════════
+log() {
+    echo -e "$(date '+%H:%M:%S') $1"
+}
+
+log_ok()   { log "${GREEN}✅ $1${NC}"; }
+log_err()  { log "${RED}❌ $1${NC}"; }
+log_info() { log "${BLUE}ℹ️  $1${NC}"; }
+log_warn() { log "${YELLOW}⚠️  $1${NC}"; }
+
+# ═══════════════════════════════════════════
+#  PIPE-DETECT: если запущен через curl | bash
+#  — скачать себя и перезапустить
 # ═══════════════════════════════════════════
 if [ ! -t 0 ]; then
+    log_info "Обнаружен pipe-режим (curl | bash)"
     TMP="/tmp/xui-bot-install-$$"
-    curl -sSL "https://raw.githubusercontent.com/rokki5rv-cloud/bot/main/scripts/install.sh" -o "$TMP"
+    log_info "Скачиваю скрипт в $TMP..."
+    curl -sSL --connect-timeout 10 --max-time 30 \
+        "https://raw.githubusercontent.com/rokki5rv-cloud/bot/main/scripts/install.sh" \
+        -o "$TMP" || { log_err "Не удалось скачать скрипт"; exit 1; }
     chmod +x "$TMP"
+    log_ok "Скрипт скачан ($(wc -c < "$TMP") байт)"
+    log_info "Перезапускаю через терминал..."
     exec bash "$TMP" "$@"
 fi
 
@@ -23,7 +41,7 @@ SERVICE="xui-bot"
 show_menu() {
     echo ""
     echo -e "${CYAN}${BOLD}╔══════════════════════════════════════════════╗${NC}"
-    echo -e "${CYAN}${BOLD}║        xui-bot installer  v2.2.0             ║${NC}"
+    echo -e "${CYAN}${BOLD}║        xui-bot installer  v2.3.0             ║${NC}"
     echo -e "${CYAN}${BOLD}╚══════════════════════════════════════════════╝${NC}"
     echo ""
     echo -e "${YELLOW}Выберите действие:${NC}"
@@ -38,25 +56,40 @@ show_menu() {
 
 install_bot() {
     echo ""
-    echo -e "${YELLOW}📥 Установка xui-bot...${NC}"
+    log_info "📥 Установка xui-bot..."
+    log_info "Время начала: $(date '+%H:%M:%S')"
 
-    [ "$EUID" -ne 0 ] && { echo -e "${RED}❌ Запустите от root${NC}"; return; }
+    [ "$EUID" -ne 0 ] && { log_err "Запустите от root"; return; }
 
+    # Архитектура
     ARCH=$(uname -m)
     [ "$ARCH" = "x86_64" ] && GOARCH="amd64" || GOARCH="arm64"
-    echo -e "${BLUE}📦 Архитектура: ${GOARCH}${NC}"
+    log_info "📦 Архитектура: $GOARCH"
 
+    # Папки
+    log_info "📁 Создаю папки..."
     mkdir -p "$INSTALL_DIR" "$CONFIG_DIR"
+    log_ok "Папки созданы"
 
-    LATEST_URL=$(curl -s "https://api.github.com/repos/$REPO/releases/latest" \
-      | grep "browser_download_url.*linux-$GOARCH\"" | cut -d '"' -f 4)
+    # URL релиза
+    log_info "🔍 Получаю URL последнего релиза..."
+    LATEST_URL=$(curl -s --connect-timeout 10 --max-time 30 \
+        "https://api.github.com/repos/$REPO/releases/latest" \
+        | grep "browser_download_url.*linux-$GOARCH\"" \
+        | cut -d '"' -f 4)
 
-    [ -z "$LATEST_URL" ] && { echo -e "${RED}❌ Релиз не найден${NC}"; return; }
+    [ -z "$LATEST_URL" ] && { log_err "Релиз не найден"; return; }
+    log_ok "URL: $LATEST_URL"
 
-    echo -e "${BLUE}📥 Скачиваю...${NC}"
-    curl -L "$LATEST_URL" -o "$INSTALL_DIR/$SERVICE"
+    # Скачивание
+    log_info "📥 Скачиваю бинарник..."
+    curl -L --connect-timeout 10 --max-time 120 --progress-bar \
+        "$LATEST_URL" -o "$INSTALL_DIR/$SERVICE" || { log_err "Ошибка скачивания"; return; }
     chmod +x "$INSTALL_DIR/$SERVICE"
+    log_ok "Бинарник: $(du -h "$INSTALL_DIR/$SERVICE" | cut -f1)"
 
+    # Systemd
+    log_info "⚙️  Создаю systemd-сервис..."
     cat > /etc/systemd/system/$SERVICE.service << SVCEOF
 [Unit]
 Description=xui Telegram Bot
@@ -77,37 +110,46 @@ SVCEOF
     ln -sf "$CONFIG_DIR/config.yaml" "$INSTALL_DIR/config.yaml"
     systemctl daemon-reload
     systemctl enable $SERVICE
+    log_ok "Systemd-сервис создан и включён"
 
-    echo -e "${GREEN}✅ Бинарник установлен${NC}"
+    log_ok "✅ Установка завершена ($(date '+%H:%M:%S'))"
 }
 
 update_bot() {
     echo ""
-    echo -e "${YELLOW}🔄 Обновление xui-bot...${NC}"
+    log_info "🔄 Обновление xui-bot..."
+    log_info "Время начала: $(date '+%H:%M:%S')"
 
-    [ ! -d "$INSTALL_DIR" ] && { echo -e "${RED}❌ Сначала установите (опция 1)${NC}"; return; }
+    [ ! -d "$INSTALL_DIR" ] && { log_err "Сначала установите (опция 1)"; return; }
 
+    log_info "⏹  Останавливаю сервис..."
     systemctl stop $SERVICE 2>/dev/null
+    log_ok "Сервис остановлен"
 
     ARCH=$(uname -m)
     [ "$ARCH" = "x86_64" ] && GOARCH="amd64" || GOARCH="arm64"
 
-    LATEST_URL=$(curl -s "https://api.github.com/repos/$REPO/releases/latest" \
-      | grep "browser_download_url.*linux-$GOARCH\"" | cut -d '"' -f 4)
+    LATEST_URL=$(curl -s --connect-timeout 10 --max-time 30 \
+        "https://api.github.com/repos/$REPO/releases/latest" \
+        | grep "browser_download_url.*linux-$GOARCH\"" \
+        | cut -d '"' -f 4)
 
-    [ -z "$LATEST_URL" ] && { echo -e "${RED}❌ Релиз не найден${NC}"; return; }
+    [ -z "$LATEST_URL" ] && { log_err "Релиз не найден"; return; }
 
-    curl -L "$LATEST_URL" -o "$INSTALL_DIR/$SERVICE"
+    log_info "📥 Скачиваю новую версию..."
+    curl -L --connect-timeout 10 --max-time 120 --progress-bar \
+        "$LATEST_URL" -o "$INSTALL_DIR/$SERVICE" || { log_err "Ошибка скачивания"; return; }
     chmod +x "$INSTALL_DIR/$SERVICE"
+    log_ok "Бинарник обновлён"
 
+    log_info "▶️  Запускаю сервис..."
     systemctl start $SERVICE
-
-    echo -e "${GREEN}✅ Обновлено и запущено${NC}"
+    log_ok "✅ Обновление завершено ($(date '+%H:%M:%S'))"
 }
 
 uninstall_bot() {
     echo ""
-    echo -e "${YELLOW}🗑️  Удаление xui-bot...${NC}"
+    log_info "🗑️  Удаление xui-bot..."
     read -rp "Вы уверены? [y/N]: " confirm
 
     if [[ "$confirm" =~ ^[Yy]$ ]]; then
@@ -117,50 +159,51 @@ uninstall_bot() {
         rm -rf "$INSTALL_DIR"
         rm -rf "$CONFIG_DIR"
         systemctl daemon-reload
-        echo -e "${GREEN}✅ Удалено${NC}"
+        log_ok "✅ Удалено"
     else
-        echo "Отмена"
+        log_info "Отмена"
     fi
 }
 
 configure_bot() {
     echo ""
-    echo -e "${YELLOW}⚙️  Настройка xui-bot...${NC}"
+    log_info "⚙️  Настройка xui-bot..."
 
     if [ ! -d "$INSTALL_DIR" ]; then
-        echo -e "${RED}❌ Сначала установите бота (опция 1)${NC}"
+        log_err "Сначала установите бота (опция 1)"
         return
     fi
 
     echo ""
-    echo -e "${YELLOW}📱 Шаг 1: Bot token${NC}"
+    log_info "📱 Шаг 1: Bot token"
     echo "   Откройте @BotFather -> /newbot или /token"
     echo ""
     read -rp "   Вставьте токен: " BOT_TOKEN
     BOT_TOKEN=$(echo "$BOT_TOKEN" | tr -d '[:space:]')
 
     if [ -z "$BOT_TOKEN" ]; then
-        echo -e "${RED}❌ Токен не может быть пустым${NC}"
+        log_err "Токен не может быть пустым"
         return
     fi
-    echo -e "   ${GREEN}✓ Токен сохранён${NC}"
+    log_ok "Токен принят"
 
     echo ""
-    echo -e "${YELLOW}👤 Шаг 2: Admin Telegram ID${NC}"
+    log_info "👤 Шаг 2: Admin Telegram ID"
     echo "   Откройте @userinfobot -> /start"
     echo ""
     read -rp "   Ваш ID: " ADMIN_ID
     ADMIN_ID=$(echo "$ADMIN_ID" | tr -d '[:space:]')
 
     if [ -z "$ADMIN_ID" ]; then
-        echo -e "${RED}❌ ID не может быть пустым${NC}"
+        log_err "ID не может быть пустым"
         return
     fi
-    echo -e "   ${GREEN}✓ ID сохранён: $ADMIN_ID${NC}"
+    log_ok "ID принят: $ADMIN_ID"
 
     echo ""
     read -rp "   Хост панели [Enter для авто]: " PANEL_HOST
     [ -z "$PANEL_HOST" ] && PANEL_HOST=$(hostname -f 2>/dev/null || echo "localhost")
+    log_info "Хост: $PANEL_HOST"
 
     cat > "$CONFIG_DIR/config.yaml" << CFGEOF
 bot_token: "$BOT_TOKEN"
@@ -182,13 +225,18 @@ server:
 CFGEOF
 
     chmod 600 "$CONFIG_DIR/config.yaml"
-    echo -e "${GREEN}✅ Конфиг сохранён: $CONFIG_DIR/config.yaml${NC}"
+    log_ok "✅ Конфиг сохранён: $CONFIG_DIR/config.yaml"
 
     echo ""
     read -rp "Запустить бота сейчас? [Y/n]: " start_now
     if [[ ! "$start_now" =~ ^[Nn]$ ]]; then
         systemctl restart $SERVICE
-        echo -e "${GREEN}✅ Бот запущен${NC}"
+        sleep 2
+        if systemctl is-active --quiet $SERVICE; then
+            log_ok "✅ Бот запущен и работает"
+        else
+            log_err "❌ Бот не запустился. Проверьте: journalctl -u $SERVICE -n 20"
+        fi
     fi
 }
 
@@ -196,18 +244,16 @@ CFGEOF
 #  ГЛАВНЫЙ ЦИКЛ
 # ═══════════════════════════════════════════
 
-# Если конфиг не существует — сразу предложить настройку
 NEED_CONFIG=0
 if [ ! -f "$CONFIG_DIR/config.yaml" ] && [ -d "$INSTALL_DIR" ]; then
     NEED_CONFIG=1
 fi
 
 while true; do
-    # После установки бинарника без конфига — сразу в настройку
     if [ "$NEED_CONFIG" -eq 1 ]; then
         echo ""
-        echo -e "${YELLOW}⚠️  Бот установлен, но конфиг не найден${NC}"
-        echo -e "${YELLOW}⚙️  Переходим к настройке...${NC}"
+        log_warn "⚠️  Бот установлен, но конфиг не найден"
+        log_info "⚙️  Переходим к настройке..."
         configure_bot
         NEED_CONFIG=0
         continue
@@ -220,8 +266,8 @@ while true; do
         2) update_bot ;;
         3) uninstall_bot ;;
         4) configure_bot ;;
-        5) echo -e "${GREEN}До свидания!${NC}"; exit 0 ;;
-        *) echo -e "${RED}Неверный выбор${NC}" ;;
+        5) log_ok "До свидания!"; exit 0 ;;
+        *) log_err "Неверный выбор" ;;
     esac
 
     echo ""
