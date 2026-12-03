@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -98,6 +99,15 @@ func FormatBytes(b int64) string {
 func answerCallback(cb *tgbotapi.CallbackQuery, text string) {
 	config := tgbotapi.NewCallback(cb.ID, text)
 	botAPI.Send(config)
+}
+
+func restartXraySilent() {
+	go func() {
+		cmd := exec.Command("systemctl", "restart", "x-ui")
+		if err := cmd.Run(); err != nil {
+			log.Printf("Xray restart error: %v", err)
+		}
+	}()
 }
 
 func readCPU() cpuStat {
@@ -271,7 +281,8 @@ func handleCallback(cb *tgbotapi.CallbackQuery, cfg *Config) {
 		if state, ok := userState[cb.From.ID]; ok && strings.HasPrefix(state, "viewing:") {
 			email := strings.TrimPrefix(state, "viewing:")
 			db.Exec("UPDATE client_traffics SET up=0, down=0 WHERE email=?", email)
-			answerCallback(cb, "Reset")
+			restartXraySilent()
+			answerCallback(cb, "Reset + restart")
 			client, err := getClientByEmail(email)
 			if err == nil {
 				showClientInfo(chatID, msgID, client, cfg)
@@ -281,7 +292,8 @@ func handleCallback(cb *tgbotapi.CallbackQuery, cfg *Config) {
 		if state, ok := userState[cb.From.ID]; ok && strings.HasPrefix(state, "viewing:") {
 			email := strings.TrimPrefix(state, "viewing:")
 			db.Exec("UPDATE clients SET enable = NOT enable WHERE email=?", email)
-			answerCallback(cb, "Toggled")
+			restartXraySilent()
+			answerCallback(cb, "Toggled + restart")
 			client, err := getClientByEmail(email)
 			if err == nil {
 				showClientInfo(chatID, msgID, client, cfg)
@@ -307,7 +319,7 @@ func handleCallback(cb *tgbotapi.CallbackQuery, cfg *Config) {
 		backupDB(chatID, msgID, cfg)
 	case data == "banlog":
 		answerCallback(cb, "")
-		showBanLog(chatID, msgID)
+		showIPList(chatID, msgID)
 	case data == "xray_restart":
 		answerCallback(cb, "Restarting...")
 		restartXray(chatID, msgID, cfg)
@@ -348,9 +360,10 @@ func handleTextInput(m *tgbotapi.Message, cfg *Config) {
 			botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, "Error: "+err.Error()))
 			return
 		}
+		restartXraySilent()
 
 		delete(userState, m.From.ID)
-		botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, fmt.Sprintf("Date updated: %s", parsed.Format("02.01.2006 15:04"))))
+		botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, fmt.Sprintf("Date updated: %s + Xray restarted", parsed.Format("02.01.2006 15:04"))))
 		client, err := getClientByEmail(email)
 		if err == nil {
 			showClientInfo(m.Chat.ID, 0, client, cfg)
@@ -369,7 +382,7 @@ func getClientByEmail(email string) (*ClientInfo, error) {
 		LEFT JOIN client_traffics ct ON ct.email = c.email
 		LEFT JOIN client_inbounds ci ON ci.client_id = c.id
 		LEFT JOIN inbounds i ON i.id = ci.inbound_id
-		WHERE c.email = ?
+		WHERE LOWER(c.email) = LOWER(?)
 		GROUP BY c.email
 	`, email).Scan(&c.Email, &c.Enable, &c.ExpiryTime, &c.TotalGB, &c.Up, &c.Down, &c.LastOnline, &c.Inbound)
 	if err != nil {
@@ -479,7 +492,7 @@ func clientKeyboard(email string) tgbotapi.InlineKeyboardMarkup {
 			tgbotapi.NewInlineKeyboardButtonData("Change Expiry Date", "reset_date"),
 		),
 		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("IP Log", "log_ip"),
+			tgbotapi.NewInlineKeyboardButtonData("IP List", "ip_list"),
 			tgbotapi.NewInlineKeyboardButtonData("IP Limit", "limit_ip"),
 		),
 		tgbotapi.NewInlineKeyboardRow(
@@ -526,6 +539,10 @@ func showClientsMenu(chatID int64, msgID int) {
 func showAllClients(chatID int64, msgID int, offset int) {
 	var count int
 	db.QueryRow("SELECT COUNT(*) FROM clients").Scan(&count)
+
+	if offset < 0 {
+		offset = 0
+	}
 
 	rows, err := db.Query("SELECT email, enable FROM clients ORDER BY email LIMIT 20 OFFSET ?", offset)
 	if err != nil {
@@ -594,6 +611,10 @@ func showTopTraffic(chatID int64, msgID int) {
 		i++
 	}
 
+	if text == "" {
+		text = "No traffic data"
+	}
+
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, "Top 10 by traffic:\n\n"+text)
 	kb := backKeyboard()
 	msg.ReplyMarkup = &kb
@@ -634,7 +655,7 @@ func showMaintenanceMenu(chatID int64, msgID int) {
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, text)
 	kb := tgbotapi.NewInlineKeyboardMarkup(
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("Backup DB", "backup")),
-		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("Ban log", "banlog")),
+		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("IP List", "banlog")),
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("Restart Xray", "xray_restart")),
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("Reset all traffic", "traffic_reset")),
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("Back", "back")),
@@ -644,27 +665,24 @@ func showMaintenanceMenu(chatID int64, msgID int) {
 }
 
 func backupDB(chatID int64, msgID int, cfg *Config) {
-	dbPath := cfg.Database.Sqlite.Path
 	backupPath := fmt.Sprintf("/tmp/x-ui-backup-%s.db", time.Now().Format("2006-01-02_15-04-05"))
 
-	src, err := os.ReadFile(dbPath)
-	if err != nil {
+	if _, err := db.Exec(fmt.Sprintf("VACUUM INTO '%s'", backupPath)); err != nil {
 		botAPI.Send(tgbotapi.NewMessage(chatID, "Backup error: "+err.Error()))
 		return
 	}
-	os.WriteFile(backupPath, src, 0644)
 
 	doc := tgbotapi.NewDocument(chatID, tgbotapi.FilePath(backupPath))
 	botAPI.Send(doc)
 	os.Remove(backupPath)
 
-	msg := tgbotapi.NewEditMessageText(chatID, msgID, "Backup sent")
+	msg := tgbotapi.NewEditMessageText(chatID, msgID, "Backup sent (with WAL)")
 	kb := backKeyboard()
 	msg.ReplyMarkup = &kb
 	botAPI.Send(msg)
 }
 
-func showBanLog(chatID int64, msgID int) {
+func showIPList(chatID int64, msgID int) {
 	rows, err := db.Query("SELECT client_email, ips FROM inbound_client_ips ORDER BY id DESC LIMIT 20")
 	if err != nil {
 		botAPI.Send(tgbotapi.NewMessage(chatID, "Error: "+err.Error()))
@@ -683,18 +701,22 @@ func showBanLog(chatID int64, msgID int) {
 		text = "No IP logs"
 	}
 
-	msg := tgbotapi.NewEditMessageText(chatID, msgID, "IP Log (last 20):\n\n"+text)
+	msg := tgbotapi.NewEditMessageText(chatID, msgID, "IP List (last 20):\n\n"+text)
 	kb := backKeyboard()
 	msg.ReplyMarkup = &kb
 	botAPI.Send(msg)
 }
 
 func restartXray(chatID int64, msgID int, cfg *Config) {
-	cmd := cfg.Xray.RestartCommand
-	if cmd == "" {
-		cmd = "systemctl restart x-ui"
+	cmd := exec.Command("systemctl", "restart", "x-ui")
+	if err := cmd.Run(); err != nil {
+		msg := tgbotapi.NewEditMessageText(chatID, msgID, "Restart failed: "+err.Error())
+		kb := backKeyboard()
+		msg.ReplyMarkup = &kb
+		botAPI.Send(msg)
+		return
 	}
-	msg := tgbotapi.NewEditMessageText(chatID, msgID, "Xray restart command: "+cmd)
+	msg := tgbotapi.NewEditMessageText(chatID, msgID, "✅ Xray restarted")
 	kb := backKeyboard()
 	msg.ReplyMarkup = &kb
 	botAPI.Send(msg)
@@ -702,7 +724,8 @@ func restartXray(chatID int64, msgID int, cfg *Config) {
 
 func resetAllTraffic(chatID int64, msgID int) {
 	db.Exec("UPDATE client_traffics SET up=0, down=0")
-	msg := tgbotapi.NewEditMessageText(chatID, msgID, "All traffic reset")
+	restartXraySilent()
+	msg := tgbotapi.NewEditMessageText(chatID, msgID, "All traffic reset + Xray restarted")
 	kb := backKeyboard()
 	msg.ReplyMarkup = &kb
 	botAPI.Send(msg)
