@@ -25,7 +25,7 @@ echo "   3. Paste token here (format: 123456:AAH...)"
 echo ""
 while true; do
     read -rp "   Bot token: " BOT_TOKEN
-    if [[ "$BOT_TOKEN" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]]; then
+    if [[ "$BOT_TOKEN" == *":"* ]] && [[ ${#BOT_TOKEN} -gt 20 ]]; then
         echo -e "   ${GREEN}✓ Token format OK${NC}"
         break
     fi
