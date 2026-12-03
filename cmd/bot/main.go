@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -34,6 +35,7 @@ type Config struct {
 
 type ClientInfo struct {
 	Email      string
+	UUID       string
 	Enable     bool
 	ExpiryTime int64
 	TotalGB    int64
@@ -41,6 +43,7 @@ type ClientInfo struct {
 	Down       int64
 	Inbound    string
 	LastOnline int64
+	LimitIP    int
 }
 
 type cpuStat struct {
@@ -321,17 +324,40 @@ func handleCallback(cb *tgbotapi.CallbackQuery, cfg *Config) {
 			email := strings.TrimPrefix(state, "viewing:")
 			answerCallback(cb, "")
 			var ips string
-			db.QueryRow("SELECT ips FROM inbound_client_ips WHERE client_email=?", email).Scan(&ips)
-			if ips == "" {
+			err := db.QueryRow("SELECT ips FROM inbound_client_ips WHERE client_email=?", email).Scan(&ips)
+			if err != nil || ips == "" {
 				ips = "Нет записей"
 			}
-			msg := tgbotapi.NewEditMessageText(chatID, msgID, fmt.Sprintf("📋 IP список клиента %s:\n\n%s", email, ips))
+			msg := tgbotapi.NewEditMessageText(chatID, msgID, fmt.Sprintf("<b>📋 IP список</b>\n\n📧 <code>%s</code>\n\n%s", email, ips))
+			msg.ParseMode = "HTML"
 			kb := backKeyboard()
 			msg.ReplyMarkup = &kb
 			botAPI.Send(msg)
 		}
-	case data == "limit_traffic" || data == "limit_ip" || data == "links" || data == "qr" || data == "new_client" || data == "broadcast":
-		answerCallback(cb, "В разработке")
+	case data == "limit_ip":
+		if state, ok := userState[cb.From.ID]; ok && strings.HasPrefix(state, "viewing:") {
+			email := strings.TrimPrefix(state, "viewing:")
+			userState[cb.From.ID] = "awaiting_limit_ip:" + email
+			answerCallback(cb, "Введите лимит")
+			client, _ := getClientByEmail(email)
+			currentLimit := 0
+			if client != nil {
+				currentLimit = client.LimitIP
+			}
+			botAPI.Send(tgbotapi.NewMessage(chatID, fmt.Sprintf("🔢 Текущий лимит IP: <b>%d</b>\n\nВведите новое число (0 = безлимит):", currentLimit)))
+		}
+	case data == "links":
+		if state, ok := userState[cb.From.ID]; ok && strings.HasPrefix(state, "viewing:") {
+			email := strings.TrimPrefix(state, "viewing:")
+			answerCallback(cb, "")
+			showClientLinks(chatID, msgID, email, cfg)
+		}
+	case data == "qr":
+		if state, ok := userState[cb.From.ID]; ok && strings.HasPrefix(state, "viewing:") {
+			email := strings.TrimPrefix(state, "viewing:")
+			answerCallback(cb, "")
+			showClientQR(chatID, msgID, email, cfg)
+		}
 	case data == "all_clients":
 		answerCallback(cb, "")
 		showAllClients(chatID, msgID, 0)
@@ -380,6 +406,30 @@ func handleTextInput(m *tgbotapi.Message, cfg *Config) {
 		return
 	}
 
+	if strings.HasPrefix(state, "awaiting_limit_ip:") {
+		email := strings.TrimPrefix(state, "awaiting_limit_ip:")
+		input := strings.TrimSpace(m.Text)
+		var limit int
+		_, err := fmt.Sscanf(input, "%d", &limit)
+		if err != nil || limit < 0 {
+			botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, "❌ Введите число >= 0"))
+			return
+		}
+		_, err = db.Exec("UPDATE clients SET limit_ip=? WHERE email=?", limit, email)
+		if err != nil {
+			botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, "❌ Ошибка: "+err.Error()))
+			return
+		}
+		restartXraySilent()
+		delete(userState, m.From.ID)
+		botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, fmt.Sprintf("✅ Лимит IP изменён: %d\n♻️ Xray перезапущен", limit)))
+		client, err := getClientByEmail(email)
+		if err == nil {
+			showClientInfo(m.Chat.ID, 0, client, cfg)
+		}
+		return
+	}
+
 	if strings.HasPrefix(state, "awaiting_date:") {
 		email := strings.TrimPrefix(state, "awaiting_date:")
 		input := strings.TrimSpace(m.Text)
@@ -419,21 +469,103 @@ func handleTextInput(m *tgbotapi.Message, cfg *Config) {
 func getClientByEmail(email string) (*ClientInfo, error) {
 	var c ClientInfo
 	err := db.QueryRow(`
-		SELECT c.email, c.enable, c.expiry_time, c.total_gb,
+		SELECT c.email, COALESCE(c.uuid,''), c.enable, c.expiry_time, c.total_gb,
 		       COALESCE(ct.up,0), COALESCE(ct.down,0),
 		       COALESCE(ct.last_online,0),
-		       GROUP_CONCAT(i.remark, ', ')
+		       COALESCE(GROUP_CONCAT(COALESCE(NULLIF(i.remark,''), i.tag), ', '), ''),
+		       COALESCE(c.limit_ip, 0)
 		FROM clients c
 		LEFT JOIN client_traffics ct ON ct.email = c.email
 		LEFT JOIN client_inbounds ci ON ci.client_id = c.id
 		LEFT JOIN inbounds i ON i.id = ci.inbound_id
 		WHERE LOWER(c.email) = LOWER(?)
 		GROUP BY c.email
-	`, email).Scan(&c.Email, &c.Enable, &c.ExpiryTime, &c.TotalGB, &c.Up, &c.Down, &c.LastOnline, &c.Inbound)
+	`, email).Scan(&c.Email, &c.UUID, &c.Enable, &c.ExpiryTime, &c.TotalGB, &c.Up, &c.Down, &c.LastOnline, &c.Inbound, &c.LimitIP)
 	if err != nil {
 		return nil, err
 	}
 	return &c, nil
+}
+
+func buildVlessLink(client *ClientInfo, cfg *Config) string {
+	params := url.Values{}
+	params.Set("encryption", "none")
+	params.Set("security", "tls")
+	params.Set("type", "tcp")
+	params.Set("flow", "xtls-rprx-vision")
+	params.Set("sni", cfg.Server.Host)
+
+	u := &url.URL{
+		Scheme:   "vless",
+		User:     url.User(client.UUID),
+		Host:     cfg.Server.Host + ":443",
+		RawQuery: params.Encode(),
+		Fragment: client.Email,
+	}
+	return u.String()
+}
+
+func showClientLinks(chatID int64, msgID int, email string, cfg *Config) {
+	client, err := getClientByEmail(email)
+	if err != nil {
+		botAPI.Send(tgbotapi.NewMessage(chatID, "❌ Клиент не найден"))
+		return
+	}
+
+	if client.UUID == "" {
+		msg := tgbotapi.NewEditMessageText(chatID, msgID, "❌ UUID не найден для клиента")
+		kb := backKeyboard()
+		msg.ReplyMarkup = &kb
+		botAPI.Send(msg)
+		return
+	}
+
+	link := buildVlessLink(client, cfg)
+
+	text := fmt.Sprintf("<b>🔗 Ссылки подключения</b>\n\n📧 <code>%s</code>\n\n<b>VLESS:</b>\n<code>%s</code>", client.Email, link)
+	msg := tgbotapi.NewEditMessageText(chatID, msgID, text)
+	msg.ParseMode = "HTML"
+	kb := tgbotapi.NewInlineKeyboardMarkup(
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonURL("📋 Скопировать", link),
+		),
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("⬅️ Назад", "back"),
+		),
+	)
+	msg.ReplyMarkup = &kb
+	botAPI.Send(msg)
+}
+
+func showClientQR(chatID int64, msgID int, email string, cfg *Config) {
+	client, err := getClientByEmail(email)
+	if err != nil {
+		botAPI.Send(tgbotapi.NewMessage(chatID, "❌ Клиент не найден"))
+		return
+	}
+
+	if client.UUID == "" {
+		msg := tgbotapi.NewEditMessageText(chatID, msgID, "❌ UUID не найден для клиента")
+		kb := backKeyboard()
+		msg.ReplyMarkup = &kb
+		botAPI.Send(msg)
+		return
+	}
+
+	link := buildVlessLink(client, cfg)
+	// Используем публичный API для генерации QR
+	qrURL := fmt.Sprintf("https://api.qrserver.com/v1/create-qr-code/?size=400x400&data=%s", url.QueryEscape(link))
+
+	msg := tgbotapi.NewPhoto(chatID, tgbotapi.FileURL(qrURL))
+	msg.Caption = fmt.Sprintf("📱 QR код для <code>%s</code>", client.Email)
+	msg.ParseMode = "HTML"
+	kb := tgbotapi.NewInlineKeyboardMarkup(
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("⬅️ Назад", "back"),
+		),
+	)
+	msg.ReplyMarkup = &kb
+	botAPI.Send(msg)
 }
 
 func showMain(chatID int64, cfg *Config) {
@@ -513,8 +645,13 @@ func showClientInfo(chatID int64, msgID int, client *ClientInfo, cfg *Config) {
 		onlineStatus = "🟢 В сети"
 	}
 
-	text := fmt.Sprintf("<b>📱 Panel › Client</b>\n\n📧 <b>Email:</b> %s\n🔗 <b>Inbounds:</b> %s\n🚩 <b>Активен:</b> %s\n🌐 <b>Статус:</b> %s\n💡 <b>Включён:</b> %s\n📅 <b>Дата окончания:</b> %s\n⬆️ <b>Загрузка:</b> %s\n⬇️ <b>Скачивание:</b> %s\n📊 <b>Всего:</b> %s",
-		client.Email, client.Inbound, status, onlineStatus, status, expiry, FormatBytes(client.Up), FormatBytes(client.Down), total)
+	ipLimit := "∞ Безлимит"
+	if client.LimitIP > 0 {
+		ipLimit = fmt.Sprintf("%d", client.LimitIP)
+	}
+
+	text := fmt.Sprintf("<b>📱 Panel › Client</b>\n\n📧 <b>Email:</b> %s\n🔗 <b>Inbounds:</b> %s\n🚩 <b>Активен:</b> %s\n🌐 <b>Статус:</b> %s\n💡 <b>Включён:</b> %s\n📅 <b>Дата окончания:</b> %s\n🔢 <b>Лимит IP:</b> %s\n⬆️ <b>Загрузка:</b> %s\n⬇️ <b>Скачивание:</b> %s\n📊 <b>Всего:</b> %s",
+		client.Email, client.Inbound, status, onlineStatus, status, expiry, ipLimit, FormatBytes(client.Up), FormatBytes(client.Down), total)
 
 	msg := tgbotapi.NewMessage(chatID, text)
 	msg.ParseMode = "HTML"
