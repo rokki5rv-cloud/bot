@@ -2,89 +2,79 @@
 set -e
 
 # Цвета
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-CYAN='\033[0;36m'
-NC='\033[0m'
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
+BLUE='\033[0;34m'; CYAN='\033[0;36m'; BOLD='\033[1m'; NC='\033[0m'
 
 REPO="rokki5rv-cloud/bot"
-BINARY_NAME="xui-bot"
 INSTALL_DIR="/opt/xui-bot"
 CONFIG_DIR="/etc/xui-bot"
-SERVICE_NAME="xui-bot"
+SERVICE="xui-bot"
 
-echo -e "${CYAN}╔════════════════════════════════════════════╗${NC}"
-echo -e "${CYAN}║     Установка xui Telegram Bot v1.2.0      ║${NC}"
-echo -e "${CYAN}╚════════════════════════════════════════════╝${NC}"
+echo -e "${CYAN}${BOLD}╔══════════════════════════════════════════════╗${NC}"
+echo -e "${CYAN}${BOLD}║        xui-bot installer  v1.6.0             ║${NC}"
+echo -e "${CYAN}${BOLD}╚══════════════════════════════════════════════╝${NC}"
+
+[ "$EUID" -ne 0 ] && { echo -e "${RED}❌ Run as root${NC}"; exit 1; }
+
+# === Поле 1: токен ===
 echo ""
-
-# Проверка root
-if [ "$EUID" -ne 0 ]; then
-    echo -e "${RED}❌ Запустите от root (sudo bash install.sh)${NC}"
-    exit 1
-fi
-
-# Меню ввода токена
-echo -e "${YELLOW}📱 Шаг 1: Настройка Telegram бота${NC}"
+echo -e "${YELLOW}📱 Step 1: Bot token${NC}"
+echo "   1. Open @BotFather in Telegram"
+echo "   2. /newbot or /token"
+echo "   3. Paste token here (format: 123456:AAH...)"
 echo ""
-echo "1. Откройте @BotFather в Telegram"
-echo "2. Отправьте /newbot и следуйте инструкциям"
-echo "3. Скопируйте токен (формат: 123456789:ABC...)"
-echo ""
-read -p "Вставьте токен бота: " BOT_TOKEN
+while true; do
+    read -rp "   Bot token: " BOT_TOKEN
+    if [[ "$BOT_TOKEN" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]]; then
+        echo -e "   ${GREEN}✓ Token format OK${NC}"
+        break
+    fi
+    echo -e "   ${RED}✗ Wrong format. Example: 123456789:AAHxxxxxxxxxxxxxxxx${NC}"
+done
 
-if [ -z "$BOT_TOKEN" ]; then
-    echo -e "${RED}❌ Токен не может быть пустым${NC}"
-    exit 1
-fi
-
+# === Поле 2: admin id ===
 echo ""
-echo -e "${YELLOW}👤 Шаг 2: Настройка администратора${NC}"
+echo -e "${YELLOW}👤 Step 2: Admin Telegram ID${NC}"
+echo "   1. Open @userinfobot in Telegram"
+echo "   2. Send /start"
+echo "   3. Paste your numeric ID"
 echo ""
-echo "1. Откройте @userinfobot в Telegram"
-echo "2. Отправьте /start"
-echo "3. Скопируйте ваш ID (число)"
+while true; do
+    read -rp "   Admin ID: " ADMIN_ID
+    if [[ "$ADMIN_ID" =~ ^[0-9]+$ ]]; then
+        echo -e "   ${GREEN}✓ ID format OK${NC}"
+        break
+    fi
+    echo -e "   ${RED}✗ Must be a number, e.g. 987654321${NC}"
+done
+
+# === Поле 3: host (опционально) ===
 echo ""
-read -p "Введите ваш Telegram ID: " ADMIN_ID
+read -rp "   Panel host [press Enter for auto]: " PANEL_HOST
+[ -z "$PANEL_HOST" ] && PANEL_HOST=$(hostname -f 2>/dev/null || echo "localhost")
 
-if [ -z "$ADMIN_ID" ]; then
-    echo -e "${RED}❌ ID не может быть пустым${NC}"
-    exit 1
-fi
-
-# Проверка архитектуры
+# === Архитектура ===
 ARCH=$(uname -m)
-case $ARCH in
-    x86_64)  GOARCH="amd64" ;;
-    aarch64) GOARCH="arm64" ;;
-    *)       echo -e "${RED}❌ Неподдерживаемая архитектура: $ARCH${NC}"; exit 1 ;;
-esac
-
+[ "$ARCH" = "x86_64" ] && GOARCH="amd64" || GOARCH="arm64"
 echo ""
-echo -e "${BLUE}📦 Архитектура: ${GOARCH}${NC}"
-echo -e "${BLUE}📥 Загрузка последней версии...${NC}"
+echo -e "${BLUE}📦 Arch: ${GOARCH}${NC}"
 
-# Создание директорий
+# === Скачивание ===
 mkdir -p "$INSTALL_DIR" "$CONFIG_DIR"
+LATEST_URL=$(curl -s "https://api.github.com/repos/$REPO/releases/latest" \
+  | grep "browser_download_url.*linux-$GOARCH\"" | cut -d '"' -f 4)
 
-# Скачивание
-LATEST_URL=$(curl -s "https://api.github.com/repos/$REPO/releases/latest" | grep "browser_download_url.*linux-$GOARCH\"" | cut -d '"' -f 4)
+[ -z "$LATEST_URL" ] && { echo -e "${RED}❌ Release not found${NC}"; exit 1; }
 
-if [ -z "$LATEST_URL" ]; then
-    echo -e "${RED}❌ Релиз не найден. Проверьте: https://github.com/$REPO/releases${NC}"
-    exit 1
-fi
+echo -e "${BLUE}📥 Downloading...${NC}"
+curl -L "$LATEST_URL" -o "$INSTALL_DIR/$SERVICE"
+chmod +x "$INSTALL_DIR/$SERVICE"
 
-curl -L "$LATEST_URL" -o "/tmp/$BINARY_NAME"
-chmod +x "/tmp/$BINARY_NAME"
-mv "/tmp/$BINARY_NAME" "$INSTALL_DIR/$BINARY_NAME"
-
-echo -e "${GREEN}✅ Бинарник установлен${NC}"
-
-# Создание конфига
-cat > "$CONFIG_DIR/config.yaml" << CFGEOF
+# === Конфиг (только на сервере, НЕ в git) ===
+if [ -f "$CONFIG_DIR/config.yaml" ]; then
+    echo -e "${YELLOW}⚠️  config.yaml exists — keeping it${NC}"
+else
+    cat > "$CONFIG_DIR/config.yaml" << CFGEOF
 bot_token: "$BOT_TOKEN"
 
 admin_ids:
@@ -93,24 +83,20 @@ admin_ids:
 database:
   type: "sqlite"
   sqlite:
-    path: "/etc/x-ui/db/x-ui.db"
+    path: "/etc/x-ui/x-ui.db"
 
 xray:
-  config_path: "/usr/local/x-ui/bin/config.json"
   restart_command: "systemctl restart x-ui"
 
 server:
-  address: "localhost"
-  port: 443
+  host: "$PANEL_HOST"
+  panel_version: "3.12.0"
 CFGEOF
+    echo -e "${GREEN}✅ Config created: $CONFIG_DIR/config.yaml${NC}"
+fi
 
-echo -e "${GREEN}✅ Конфигурация создана${NC}"
-
-# Симлинк
-ln -sf "$CONFIG_DIR/config.yaml" "$INSTALL_DIR/config.yaml"
-
-# Systemd сервис
-cat > /etc/systemd/system/$SERVICE_NAME.service << SVCEOF
+# === Systemd ===
+cat > /etc/systemd/system/$SERVICE.service << SVCEOF
 [Unit]
 Description=xui Telegram Bot
 After=network.target
@@ -119,38 +105,26 @@ After=network.target
 Type=simple
 User=root
 WorkingDirectory=$INSTALL_DIR
-ExecStart=$INSTALL_DIR/$BINARY_NAME
+ExecStart=$INSTALL_DIR/$SERVICE
 Restart=always
 RestartSec=10
-StandardOutput=journal
-StandardError=journal
 
 [Install]
 WantedBy=multi-user.target
 SVCEOF
 
+ln -sf "$CONFIG_DIR/config.yaml" "$INSTALL_DIR/config.yaml"
+
 systemctl daemon-reload
-systemctl enable $SERVICE_NAME
+systemctl enable $SERVICE
+systemctl restart $SERVICE
 
 echo ""
-echo -e "${CYAN}╔════════════════════════════════════════════╗${NC}"
-echo -e "${CYAN}║          ✅ Установка завершена!           ║${NC}"
-echo -e "${CYAN}╚════════════════════════════════════════════╝${NC}"
+echo -e "${GREEN}${BOLD}╔══════════════════════════════════════════════╗${NC}"
+echo -e "${GREEN}${BOLD}║              ✅ Installed!                   ║${NC}"
+echo -e "${GREEN}${BOLD}╚══════════════════════════════════════════════╝${NC}"
 echo ""
-echo -e "${GREEN}📝 Следующие шаги:${NC}"
-echo ""
-echo "  1. Запустить бота:"
-echo -e "     ${CYAN}systemctl start $SERVICE_NAME${NC}"
-echo ""
-echo "  2. Проверить статус:"
-echo -e "     ${CYAN}systemctl status $SERVICE_NAME${NC}"
-echo ""
-echo "  3. Просмотр логов:"
-echo -e "     ${CYAN}journalctl -u $SERVICE_NAME -f${NC}"
-echo ""
-echo "  4. Открыть бота в Telegram:"
-echo -e "     ${CYAN}https://t.me/$(echo $BOT_TOKEN | cut -d: -f1 | sed 's/[0-9]*//')${NC}"
-echo ""
-echo -e "${YELLOW}⚠️  Для удаления выполните:${NC}"
-echo "  curl -sSL https://raw.githubusercontent.com/$REPO/main/scripts/uninstall.sh | bash"
+echo -e "  ${CYAN}systemctl status $SERVICE${NC}"
+echo -e "  ${CYAN}journalctl -u $SERVICE -f${NC}"
+echo -e "  ${CYAN}nano $CONFIG_DIR/config.yaml${NC}  (edit later)"
 echo ""

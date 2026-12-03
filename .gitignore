@@ -1,18 +1,7 @@
-# Бинарники
-xui-bot
-xui-bot-*
-
-# Конфиги с секретами
+# Secrets — NEVER commit
 config.yaml
+*.env
+/etc/xui-bot/
 
-# Go
-*.exe
-*.dll
-*.so
-*.dylib
-
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
+# Build artifacts
+xui-bot-linux-*

@@ -1,22 +1,19 @@
-# Токен бота от @BotFather
+# Copy to /etc/xui-bot/config.yaml and fill real values
+# NEVER commit real tokens to git!
+
 bot_token: "YOUR_BOT_TOKEN_HERE"
 
-# Telegram ID администраторов (можно несколько)
-# Узнать свой ID: @userinfobot в Telegram
 admin_ids:
   - 123456789
-  - 987654321
 
-# Настройки базы данных 3x-ui
 database:
   type: "sqlite"
   sqlite:
-    path: "/etc/x-ui/db/x-ui.db"
+    path: "/etc/x-ui/x-ui.db"
 
 xray:
-  config_path: "/usr/local/x-ui/bin/config.json"
   restart_command: "systemctl restart x-ui"
 
 server:
-  address: "your-server.com"
-  port: 443
+  host: "your-server.com"
+  panel_version: "3.12.0"
