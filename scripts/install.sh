@@ -1,7 +1,6 @@
 #!/bin/bash
 set -e
 
-# Цвета
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
 BLUE='\033[0;34m'; CYAN='\033[0;36m'; BOLD='\033[1m'; NC='\033[0m'
 
@@ -16,52 +15,38 @@ echo -e "${CYAN}${BOLD}╚══════════════════
 
 [ "$EUID" -ne 0 ] && { echo -e "${RED}❌ Run as root${NC}"; exit 1; }
 
-# === Поле 1: токен ===
 echo ""
 echo -e "${YELLOW}📱 Step 1: Bot token${NC}"
-echo "   1. Open @BotFather in Telegram"
-echo "   2. /newbot or /token"
-echo "   3. Paste token here (format: 123456:AAH...)"
+echo "   Open @BotFather → /newbot or /token"
 echo ""
-while true; do
-    read -rp "   Bot token: " BOT_TOKEN
-    BOT_TOKEN=$(echo "$BOT_TOKEN" | tr -d '[:space:]')
-    if [[ "$BOT_TOKEN" == *":"* ]] && [[ ${#BOT_TOKEN} -gt 20 ]]; then
-        echo -e "   ${GREEN}✓ Token format OK${NC}"
-        break
-    fi
-    echo -e "   ${RED}✗ Wrong format. Example: 123456789:AAHxxxxxxxxxxxxxxxx${NC}"
-done
+read -rp "   Paste token: " BOT_TOKEN
+BOT_TOKEN=$(echo "$BOT_TOKEN" | tr -d '[:space:]')
+if [ -z "$BOT_TOKEN" ]; then
+    echo -e "${RED}❌ Token cannot be empty${NC}"
+    exit 1
+fi
+echo -e "   ${GREEN}✓ Token saved${NC}"
 
-# === Поле 2: admin id ===
 echo ""
 echo -e "${YELLOW}👤 Step 2: Admin Telegram ID${NC}"
-echo "   1. Open @userinfobot in Telegram"
-echo "   2. Send /start"
-echo "   3. Paste your numeric ID"
+echo "   Open @userinfobot → /start"
 echo ""
-while true; do
-    read -rp "   Admin ID: " ADMIN_ID
-    ADMIN_ID=$(echo "$ADMIN_ID" | tr -d '[:space:]')
-    if [[ -n "$ADMIN_ID" ]] && [[ "$ADMIN_ID" =~ ^[0-9]+$ ]]; then
-        echo -e "   ${GREEN}✓ ID format OK${NC}"
-        break
-    fi
-    echo -e "   ${RED}✗ Enter a number (e.g. 987654321) or press Enter to skip${NC}"
-done
+read -rp "   Your ID: " ADMIN_ID
+ADMIN_ID=$(echo "$ADMIN_ID" | tr -d '[:space:]')
+if [ -z "$ADMIN_ID" ]; then
+    echo -e "${RED}❌ ID cannot be empty${NC}"
+    exit 1
+fi
+echo -e "   ${GREEN}✓ ID saved: $ADMIN_ID${NC}"
 
-# === Поле 3: host (опционально) ===
 echo ""
-read -rp "   Panel host [press Enter for auto]: " PANEL_HOST
+read -rp "   Panel host [Enter for auto]: " PANEL_HOST
 [ -z "$PANEL_HOST" ] && PANEL_HOST=$(hostname -f 2>/dev/null || echo "localhost")
 
-# === Архитектура ===
 ARCH=$(uname -m)
 [ "$ARCH" = "x86_64" ] && GOARCH="amd64" || GOARCH="arm64"
-echo ""
-echo -e "${BLUE}📦 Arch: ${GOARCH}${NC}"
+echo -e "\n${BLUE}📦 Arch: ${GOARCH}${NC}"
 
-# === Скачивание ===
 mkdir -p "$INSTALL_DIR" "$CONFIG_DIR"
 LATEST_URL=$(curl -s "https://api.github.com/repos/$REPO/releases/latest" \
   | grep "browser_download_url.*linux-$GOARCH\"" | cut -d '"' -f 4)
@@ -72,7 +57,6 @@ echo -e "${BLUE}📥 Downloading...${NC}"
 curl -L "$LATEST_URL" -o "$INSTALL_DIR/$SERVICE"
 chmod +x "$INSTALL_DIR/$SERVICE"
 
-# === Конфиг (только на сервере, НЕ в git) ===
 if [ -f "$CONFIG_DIR/config.yaml" ]; then
     echo -e "${YELLOW}⚠️  config.yaml exists — keeping it${NC}"
 else
@@ -94,10 +78,9 @@ server:
   host: "$PANEL_HOST"
   panel_version: "3.12.0"
 CFGEOF
-    echo -e "${GREEN}✅ Config created: $CONFIG_DIR/config.yaml${NC}"
+    echo -e "${GREEN}✅ Config created${NC}"
 fi
 
-# === Systemd ===
 cat > /etc/systemd/system/$SERVICE.service << SVCEOF
 [Unit]
 Description=xui Telegram Bot
@@ -128,5 +111,4 @@ echo -e "${GREEN}${BOLD}╚═════════════════�
 echo ""
 echo -e "  ${CYAN}systemctl status $SERVICE${NC}"
 echo -e "  ${CYAN}journalctl -u $SERVICE -f${NC}"
-echo -e "  ${CYAN}nano $CONFIG_DIR/config.yaml${NC}  (edit later)"
 echo ""
