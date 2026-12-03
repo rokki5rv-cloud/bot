@@ -17,7 +17,7 @@ log_warn() { log "${YELLOW}⚠️  $1${NC}"; }
 #  PIPE-DETECT: если запущен через curl | bash
 #  — скачать себя и перезапустить
 # ═══════════════════════════════════════════
-if [ ! -t 0 ]; then
+if [ -z "$XUI_RELAUNCHED" ] && [ ! -t 0 ]; then
     log_info "Обнаружен pipe-режим (curl | bash)"
     TMP="/tmp/xui-bot-install-$$"
     log_info "Скачиваю скрипт в $TMP..."
@@ -27,7 +27,13 @@ if [ ! -t 0 ]; then
     chmod +x "$TMP"
     log_ok "Скрипт скачан ($(wc -c < "$TMP") байт)"
     log_info "Перезапускаю через терминал..."
-    exec bash "$TMP" "$@"
+    export XUI_RELAUNCHED=1
+    if [ -e /dev/tty ]; then
+        exec bash "$TMP" < /dev/tty
+    else
+        log_err "Нет /dev/tty — интерактив невозможен. Запустите: bash install.sh"
+        exit 1
+    fi
 fi
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
