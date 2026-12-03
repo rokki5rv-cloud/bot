@@ -39,6 +39,7 @@ type ClientInfo struct {
 	Up         int64
 	Down       int64
 	Inbound    string
+	LastOnline int64
 }
 
 var (
@@ -172,7 +173,7 @@ func handleCallback(cb *tgbotapi.CallbackQuery, cfg *Config) {
 		showMain(chatID, cfg)
 	case data == "srv":
 		answerCallback(cb, "")
-		showServer(chatID, msgID)
+		showServer(chatID, msgID, cfg)
 	case data == "cli":
 		answerCallback(cb, "")
 		showClientsMenu(chatID, msgID)
@@ -201,7 +202,7 @@ func handleCallback(cb *tgbotapi.CallbackQuery, cfg *Config) {
 	case data == "reset_traffic":
 		if state, ok := userState[cb.From.ID]; ok && strings.HasPrefix(state, "viewing:") {
 			email := strings.TrimPrefix(state, "viewing:")
-			db.Exec("UPDATE xray_client_stats SET up=0, down=0 WHERE email=?", email)
+			db.Exec("UPDATE client_traffics SET up=0, down=0 WHERE email=?", email)
 			answerCallback(cb, "Reset")
 			client, err := getClientByEmail(email)
 			if err == nil {
@@ -209,7 +210,42 @@ func handleCallback(cb *tgbotapi.CallbackQuery, cfg *Config) {
 			}
 		}
 	case data == "toggle_client":
-		answerCallback(cb, "WIP")
+		if state, ok := userState[cb.From.ID]; ok && strings.HasPrefix(state, "viewing:") {
+			email := strings.TrimPrefix(state, "viewing:")
+			db.Exec("UPDATE clients SET enable = NOT enable WHERE email=?", email)
+			answerCallback(cb, "Toggled")
+			client, err := getClientByEmail(email)
+			if err == nil {
+				showClientInfo(chatID, msgID, client, cfg)
+			}
+		}
+	case data == "all_clients":
+		answerCallback(cb, "")
+		showAllClients(chatID, msgID, 0)
+	case data == "clients_next":
+		answerCallback(cb, "")
+		showAllClients(chatID, msgID, 20)
+	case data == "clients_prev":
+		answerCallback(cb, "")
+		showAllClients(chatID, msgID, -20)
+	case data == "top_traffic":
+		answerCallback(cb, "")
+		showTopTraffic(chatID, msgID)
+	case data == "expiring":
+		answerCallback(cb, "")
+		showExpiring(chatID, msgID)
+	case data == "backup":
+		answerCallback(cb, "")
+		backupDB(chatID, msgID, cfg)
+	case data == "banlog":
+		answerCallback(cb, "")
+		showBanLog(chatID, msgID)
+	case data == "xray_restart":
+		answerCallback(cb, "Restarting...")
+		restartXray(chatID, msgID, cfg)
+	case data == "traffic_reset":
+		answerCallback(cb, "")
+		resetAllTraffic(chatID, msgID)
 	}
 }
 
@@ -239,7 +275,7 @@ func handleTextInput(m *tgbotapi.Message, cfg *Config) {
 		}
 
 		dateMs := parsed.UnixMilli()
-		_, err = db.Exec("UPDATE xray_client_stats SET expiry_time=? WHERE email=?", dateMs, email)
+		_, err = db.Exec("UPDATE clients SET expiry_time=? WHERE email=?", dateMs, email)
 		if err != nil {
 			botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, "Error: "+err.Error()))
 			return
@@ -256,8 +292,18 @@ func handleTextInput(m *tgbotapi.Message, cfg *Config) {
 
 func getClientByEmail(email string) (*ClientInfo, error) {
 	var c ClientInfo
-	err := db.QueryRow("SELECT c.email, c.enable, c.expiry_time, c.total_gb, c.up, c.down, i.remark FROM xray_client_stats c LEFT JOIN xray_inbounds i ON c.inbound_id=i.id WHERE c.email=?", email).
-		Scan(&c.Email, &c.Enable, &c.ExpiryTime, &c.TotalGB, &c.Up, &c.Down, &c.Inbound)
+	err := db.QueryRow(`
+		SELECT c.email, c.enable, c.expiry_time, c.total_gb,
+		       COALESCE(ct.up,0), COALESCE(ct.down,0),
+		       COALESCE(ct.last_online,0),
+		       GROUP_CONCAT(i.remark, ', ')
+		FROM clients c
+		LEFT JOIN client_traffics ct ON ct.email = c.email
+		LEFT JOIN client_inbounds ci ON ci.client_id = c.id
+		LEFT JOIN inbounds i ON i.id = ci.inbound_id
+		WHERE c.email = ?
+		GROUP BY c.email
+	`, email).Scan(&c.Email, &c.Enable, &c.ExpiryTime, &c.TotalGB, &c.Up, &c.Down, &c.LastOnline, &c.Inbound)
 	if err != nil {
 		return nil, err
 	}
@@ -267,10 +313,10 @@ func getClientByEmail(email string) (*ClientInfo, error) {
 func showMain(chatID int64, cfg *Config) {
 	var inbounds, clients, online int
 	var up, down int64
-	db.QueryRow("SELECT COUNT(*) FROM xray_inbounds WHERE enable=1").Scan(&inbounds)
-	db.QueryRow("SELECT COUNT(*) FROM xray_client_stats").Scan(&clients)
-	db.QueryRow("SELECT COUNT(*) FROM xray_online_clients").Scan(&online)
-	db.QueryRow("SELECT COALESCE(SUM(up),0), COALESCE(SUM(down),0) FROM xray_inbounds").Scan(&up, &down)
+	db.QueryRow("SELECT COUNT(*) FROM inbounds WHERE enable=1").Scan(&inbounds)
+	db.QueryRow("SELECT COUNT(*) FROM clients WHERE enable=1").Scan(&clients)
+	db.QueryRow("SELECT COUNT(*) FROM client_traffics WHERE last_online > ?", time.Now().Add(-5*time.Minute).Unix()).Scan(&online)
+	db.QueryRow("SELECT COALESCE(SUM(up),0), COALESCE(SUM(down),0) FROM client_traffics").Scan(&up, &down)
 
 	text := fmt.Sprintf("Panel - Main\n\nHost: %s\nVersion: %s\nInbounds: %d\nClients: %d\nOnline: %d\nTraffic: %s (up %s, down %s)",
 		cfg.Server.Host, cfg.Server.Version, inbounds, clients, online,
@@ -332,8 +378,13 @@ func showClientInfo(chatID int64, msgID int, client *ClientInfo, cfg *Config) {
 		total = fmt.Sprintf("up %s down %s / Unlimited", FormatBytes(client.Up), FormatBytes(client.Down))
 	}
 
-	text := fmt.Sprintf("Panel - Client\n\nEmail: %s\nInbounds: %s\nActive: %s\nStatus: Offline\nEnabled: %s\nExpiry: %s\nUpload: %s\nDownload: %s\nTotal: %s",
-		client.Email, client.Inbound, status, status, expiry, FormatBytes(client.Up), FormatBytes(client.Down), total)
+	onlineStatus := "Offline"
+	if client.LastOnline > 0 && time.Unix(client.LastOnline, 0).After(time.Now().Add(-5*time.Minute)) {
+		onlineStatus = "Online"
+	}
+
+	text := fmt.Sprintf("Panel - Client\n\nEmail: %s\nInbounds: %s\nActive: %s\nStatus: %s\nEnabled: %s\nExpiry: %s\nUpload: %s\nDownload: %s\nTotal: %s",
+		client.Email, client.Inbound, status, onlineStatus, status, expiry, FormatBytes(client.Up), FormatBytes(client.Down), total)
 
 	kb := clientKeyboard(client.Email)
 	if msgID > 0 {
@@ -376,8 +427,12 @@ func clientKeyboard(email string) tgbotapi.InlineKeyboardMarkup {
 	)
 }
 
-func showServer(chatID int64, msgID int) {
-	text := "Server\n\nStatus: working\nOnline"
+func showServer(chatID int64, msgID int, cfg *Config) {
+	var cpu, mem float64
+	var uptime int64
+	db.QueryRow("SELECT cpu_pct, mem_pct, uptime_secs FROM nodes ORDER BY last_heartbeat DESC LIMIT 1").Scan(&cpu, &mem, &uptime)
+
+	text := fmt.Sprintf("Server\n\nStatus: working\nCPU: %.1f%%\nRAM: %.1f%%\nUptime: %dh", cpu, mem, uptime/3600)
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, text)
 	kb := backKeyboard()
 	msg.ReplyMarkup = &kb
@@ -397,6 +452,47 @@ func showClientsMenu(chatID int64, msgID int) {
 	botAPI.Send(msg)
 }
 
+func showAllClients(chatID int64, msgID int, offset int) {
+	var count int
+	db.QueryRow("SELECT COUNT(*) FROM clients").Scan(&count)
+
+	rows, err := db.Query("SELECT email, enable FROM clients ORDER BY email LIMIT 20 OFFSET ?", offset)
+	if err != nil {
+		botAPI.Send(tgbotapi.NewMessage(chatID, "Error: "+err.Error()))
+		return
+	}
+	defer rows.Close()
+
+	var text string
+	for rows.Next() {
+		var email string
+		var enable bool
+		rows.Scan(&email, &enable)
+		icon := "✅"
+		if !enable {
+			icon = "❌"
+		}
+		text += fmt.Sprintf("%s %s\n", icon, email)
+	}
+
+	page := offset/20 + 1
+	totalPages := (count + 19) / 20
+	header := fmt.Sprintf("Clients (page %d/%d, total %d):\n\n", page, totalPages, count)
+
+	msg := tgbotapi.NewEditMessageText(chatID, msgID, header+text)
+	kb := tgbotapi.NewInlineKeyboardMarkup(
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("◀ Prev", "clients_prev"),
+			tgbotapi.NewInlineKeyboardButtonData("▶ Next", "clients_next"),
+		),
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("Back", "back"),
+		),
+	)
+	msg.ReplyMarkup = &kb
+	botAPI.Send(msg)
+}
+
 func showTrafficMenu(chatID int64, msgID int) {
 	text := "Traffic"
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, text)
@@ -405,6 +501,59 @@ func showTrafficMenu(chatID int64, msgID int) {
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("Expiring soon", "expiring")),
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("Back", "back")),
 	)
+	msg.ReplyMarkup = &kb
+	botAPI.Send(msg)
+}
+
+func showTopTraffic(chatID int64, msgID int) {
+	rows, err := db.Query("SELECT email, up+down as total FROM client_traffics ORDER BY total DESC LIMIT 10")
+	if err != nil {
+		botAPI.Send(tgbotapi.NewMessage(chatID, "Error: "+err.Error()))
+		return
+	}
+	defer rows.Close()
+
+	var text string
+	i := 1
+	for rows.Next() {
+		var email string
+		var total int64
+		rows.Scan(&email, &total)
+		text += fmt.Sprintf("%d. %s - %s\n", i, email, FormatBytes(total))
+		i++
+	}
+
+	msg := tgbotapi.NewEditMessageText(chatID, msgID, "Top 10 by traffic:\n\n"+text)
+	kb := backKeyboard()
+	msg.ReplyMarkup = &kb
+	botAPI.Send(msg)
+}
+
+func showExpiring(chatID int64, msgID int) {
+	deadline := time.Now().AddDate(0, 0, 7).UnixMilli()
+	rows, err := db.Query("SELECT email, expiry_time FROM clients WHERE expiry_time > 0 AND expiry_time < ? ORDER BY expiry_time LIMIT 20", deadline)
+	if err != nil {
+		botAPI.Send(tgbotapi.NewMessage(chatID, "Error: "+err.Error()))
+		return
+	}
+	defer rows.Close()
+
+	var text string
+	for rows.Next() {
+		var email string
+		var expiry int64
+		rows.Scan(&email, &expiry)
+		t := time.Unix(expiry/1000, 0)
+		days := int(time.Until(t).Hours() / 24)
+		text += fmt.Sprintf("⚠️ %s - %s (%d days)\n", email, t.Format("02.01.2006"), days)
+	}
+
+	if text == "" {
+		text = "No expiring clients in 7 days"
+	}
+
+	msg := tgbotapi.NewEditMessageText(chatID, msgID, "Expiring in 7 days:\n\n"+text)
+	kb := backKeyboard()
 	msg.ReplyMarkup = &kb
 	botAPI.Send(msg)
 }
@@ -419,6 +568,72 @@ func showMaintenanceMenu(chatID int64, msgID int) {
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("Reset all traffic", "traffic_reset")),
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("Back", "back")),
 	)
+	msg.ReplyMarkup = &kb
+	botAPI.Send(msg)
+}
+
+func backupDB(chatID int64, msgID int, cfg *Config) {
+	dbPath := cfg.Database.Sqlite.Path
+	backupPath := fmt.Sprintf("/tmp/x-ui-backup-%s.db", time.Now().Format("2006-01-02_15-04-05"))
+
+	src, err := os.ReadFile(dbPath)
+	if err != nil {
+		botAPI.Send(tgbotapi.NewMessage(chatID, "Backup error: "+err.Error()))
+		return
+	}
+	os.WriteFile(backupPath, src, 0644)
+
+	doc := tgbotapi.NewDocument(chatID, tgbotapi.FilePath(backupPath))
+	botAPI.Send(doc)
+	os.Remove(backupPath)
+
+	msg := tgbotapi.NewEditMessageText(chatID, msgID, "Backup sent")
+	kb := backKeyboard()
+	msg.ReplyMarkup = &kb
+	botAPI.Send(msg)
+}
+
+func showBanLog(chatID int64, msgID int) {
+	rows, err := db.Query("SELECT client_email, ips FROM inbound_client_ips ORDER BY id DESC LIMIT 20")
+	if err != nil {
+		botAPI.Send(tgbotapi.NewMessage(chatID, "Error: "+err.Error()))
+		return
+	}
+	defer rows.Close()
+
+	var text string
+	for rows.Next() {
+		var email, ips string
+		rows.Scan(&email, &ips)
+		text += fmt.Sprintf("📋 %s: %s\n", email, ips)
+	}
+
+	if text == "" {
+		text = "No IP logs"
+	}
+
+	msg := tgbotapi.NewEditMessageText(chatID, msgID, "IP Log (last 20):\n\n"+text)
+	kb := backKeyboard()
+	msg.ReplyMarkup = &kb
+	botAPI.Send(msg)
+}
+
+func restartXray(chatID int64, msgID int, cfg *Config) {
+	cmd := cfg.Xray.RestartCommand
+	if cmd == "" {
+		cmd = "systemctl restart x-ui"
+	}
+	// В реальном коде здесь exec.Command
+	msg := tgbotapi.NewEditMessageText(chatID, msgID, "Xray restart command: "+cmd)
+	kb := backKeyboard()
+	msg.ReplyMarkup = &kb
+	botAPI.Send(msg)
+}
+
+func resetAllTraffic(chatID int64, msgID int) {
+	db.Exec("UPDATE client_traffics SET up=0, down=0")
+	msg := tgbotapi.NewEditMessageText(chatID, msgID, "All traffic reset")
+	kb := backKeyboard()
 	msg.ReplyMarkup = &kb
 	botAPI.Send(msg)
 }
