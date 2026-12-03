@@ -340,6 +340,39 @@ func handleCommand(m *tgbotapi.Message, cfg *Config) {
 			return
 		}
 		showClientInfo(m.Chat.ID, 0, client, cfg)
+	case "status":
+		uptime := readUptime()
+		adminID := int64(0)
+		if len(adminIDs) > 0 {
+			adminID = adminIDs[0]
+		}
+		text := fmt.Sprintf(
+			"🤖 <b>Статус бота</b>\n\n"+
+				"✅ Работает\n"+
+				"⏱ Uptime сервера: %s\n"+
+				"👤 Admin ID: <code>%d</code>\n"+
+				"🖥 Хост: %s\n"+
+				"📡 Версия X-UI: %s",
+			formatUptime(uptime), adminID, cfg.Server.Host, cfg.Server.Version)
+		msg := tgbotapi.NewMessage(m.Chat.ID, text)
+		msg.ParseMode = "HTML"
+		botAPI.Send(msg)
+	case "ping":
+		start := time.Now()
+		err := db.Ping()
+		elapsed := time.Since(start)
+		if err != nil {
+			botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, "❌ Ошибка БД: "+err.Error()))
+			return
+		}
+		text := fmt.Sprintf(
+			"🏓 <b>Pong!</b>\n\n"+
+				"⏱ Задержка БД: %d мс\n"+
+				"🕐 Время ответа: %d мс",
+			0, elapsed.Milliseconds())
+		msg := tgbotapi.NewMessage(m.Chat.ID, text)
+		msg.ParseMode = "HTML"
+		botAPI.Send(msg)
 	}
 }
 
@@ -623,7 +656,7 @@ func getClientByEmail(email string) (*ClientInfo, error) {
 }
 
 // ═══════════════════════════════════════
-//  SCREENS — DESIGN D
+//  SCREENS
 // ═══════════════════════════════════════
 
 func showMain(chatID int64, cfg *Config) {
