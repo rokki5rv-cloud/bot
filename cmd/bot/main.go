@@ -42,6 +42,11 @@ type ClientInfo struct {
 	LastOnline int64
 }
 
+type cpuStat struct {
+	total uint64
+	idle  uint64
+}
+
 var (
 	db        *sql.DB
 	botAPI    *tgbotapi.BotAPI
@@ -93,6 +98,69 @@ func FormatBytes(b int64) string {
 func answerCallback(cb *tgbotapi.CallbackQuery, text string) {
 	config := tgbotapi.NewCallback(cb.ID, text)
 	botAPI.Send(config)
+}
+
+func readCPU() cpuStat {
+	data, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return cpuStat{}
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "cpu ") {
+			fields := strings.Fields(line)
+			var user, nice, system, idle, iowait, irq, softirq, steal uint64
+			fmt.Sscanf(fields[1], "%d", &user)
+			fmt.Sscanf(fields[2], "%d", &nice)
+			fmt.Sscanf(fields[3], "%d", &system)
+			fmt.Sscanf(fields[4], "%d", &idle)
+			fmt.Sscanf(fields[5], "%d", &iowait)
+			fmt.Sscanf(fields[6], "%d", &irq)
+			fmt.Sscanf(fields[7], "%d", &softirq)
+			fmt.Sscanf(fields[8], "%d", &steal)
+			total := user + nice + system + idle + iowait + irq + softirq + steal
+			return cpuStat{total: total, idle: idle + iowait}
+		}
+	}
+	return cpuStat{}
+}
+
+func calcCPU(s1, s2 cpuStat) float64 {
+	totalDiff := float64(s2.total - s1.total)
+	idleDiff := float64(s2.idle - s1.idle)
+	if totalDiff == 0 {
+		return 0
+	}
+	return (1 - idleDiff/totalDiff) * 100
+}
+
+func readRAM() float64 {
+	data, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	var total, available uint64
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "MemTotal:") {
+			fmt.Sscanf(line, "MemTotal: %d", &total)
+		}
+		if strings.HasPrefix(line, "MemAvailable:") {
+			fmt.Sscanf(line, "MemAvailable: %d", &available)
+		}
+	}
+	if total == 0 {
+		return 0
+	}
+	return (1 - float64(available)/float64(total)) * 100
+}
+
+func readUptime() int64 {
+	data, err := os.ReadFile("/proc/uptime")
+	if err != nil {
+		return 0
+	}
+	var uptime float64
+	fmt.Sscanf(string(data), "%f", &uptime)
+	return int64(uptime)
 }
 
 func main() {
@@ -428,11 +496,14 @@ func clientKeyboard(email string) tgbotapi.InlineKeyboardMarkup {
 }
 
 func showServer(chatID int64, msgID int, cfg *Config) {
-	var cpu, mem float64
-	var uptime int64
-	db.QueryRow("SELECT cpu_pct, mem_pct, uptime_secs FROM nodes ORDER BY last_heartbeat DESC LIMIT 1").Scan(&cpu, &mem, &uptime)
+	cpu1 := readCPU()
+	time.Sleep(500 * time.Millisecond)
+	cpu2 := readCPU()
+	cpu := calcCPU(cpu1, cpu2)
+	mem := readRAM()
+	uptime := readUptime()
 
-	text := fmt.Sprintf("Server\n\nStatus: working\nCPU: %.1f%%\nRAM: %.1f%%\nUptime: %dh", cpu, mem, uptime/3600)
+	text := fmt.Sprintf("Server\n\nStatus: working\nCPU: %.1f%%\nRAM: %.1f%%\nUptime: %dh %dm", cpu, mem, uptime/3600, (uptime%3600)/60)
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, text)
 	kb := backKeyboard()
 	msg.ReplyMarkup = &kb
@@ -482,8 +553,8 @@ func showAllClients(chatID int64, msgID int, offset int) {
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, header+text)
 	kb := tgbotapi.NewInlineKeyboardMarkup(
 		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("◀ Prev", "clients_prev"),
-			tgbotapi.NewInlineKeyboardButtonData("▶ Next", "clients_next"),
+			tgbotapi.NewInlineKeyboardButtonData("Prev", "clients_prev"),
+			tgbotapi.NewInlineKeyboardButtonData("Next", "clients_next"),
 		),
 		tgbotapi.NewInlineKeyboardRow(
 			tgbotapi.NewInlineKeyboardButtonData("Back", "back"),
@@ -623,7 +694,6 @@ func restartXray(chatID int64, msgID int, cfg *Config) {
 	if cmd == "" {
 		cmd = "systemctl restart x-ui"
 	}
-	// В реальном коде здесь exec.Command
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, "Xray restart command: "+cmd)
 	kb := backKeyboard()
 	msg.ReplyMarkup = &kb
