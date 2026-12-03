@@ -31,6 +31,16 @@ type Config struct {
 	} `yaml:"server"`
 }
 
+type ClientInfo struct {
+	Email      string
+	Enable     bool
+	ExpiryTime int64
+	TotalGB    int64
+	Up         int64
+	Down       int64
+	Inbound    string
+}
+
 var (
 	db        *sql.DB
 	botAPI    *tgbotapi.BotAPI
@@ -45,11 +55,11 @@ func loadConfig() *Config {
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		log.Fatalf("❌ Config: %v", err)
+		log.Fatalf("Config: %v", err)
 	}
 	var cfg Config
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		log.Fatalf("❌ YAML: %v", err)
+		log.Fatalf("YAML: %v", err)
 	}
 	return &cfg
 }
@@ -79,6 +89,11 @@ func FormatBytes(b int64) string {
 	}
 }
 
+func answerCallback(cb *tgbotapi.CallbackQuery, text string) {
+	config := tgbotapi.NewCallback(cb.ID, text)
+	botAPI.Send(config)
+}
+
 func main() {
 	cfg := loadConfig()
 	adminIDs = cfg.AdminIDs
@@ -86,18 +101,18 @@ func main() {
 	var err error
 	db, err = sql.Open("sqlite3", cfg.Database.Sqlite.Path)
 	if err != nil {
-		log.Fatalf("❌ БД: %v", err)
+		log.Fatalf("DB: %v", err)
 	}
 	if err := db.Ping(); err != nil {
-		log.Fatalf("❌ БД ping: %v", err)
+		log.Fatalf("DB ping: %v", err)
 	}
-	log.Printf("✅ БД: %s", cfg.Database.Sqlite.Path)
+	log.Printf("DB: %s", cfg.Database.Sqlite.Path)
 
 	botAPI, err = tgbotapi.NewBotAPI(cfg.BotToken)
 	if err != nil {
-		log.Fatalf("❌ Bot: %v", err)
+		log.Fatalf("Bot: %v", err)
 	}
-	log.Printf("✅ Авторизован: %s", botAPI.Self.UserName)
+	log.Printf("Authorized: %s", botAPI.Self.UserName)
 
 	u := tgbotapi.NewUpdate(0)
 	u.Timeout = 60
@@ -110,7 +125,7 @@ func main() {
 		}
 		if update.Message != nil {
 			if !isAdmin(update.Message.From.ID) {
-				botAPI.Send(tgbotapi.NewMessage(update.Message.Chat.ID, "❌ Нет доступа"))
+				botAPI.Send(tgbotapi.NewMessage(update.Message.Chat.ID, "No access"))
 				continue
 			}
 			if update.Message.IsCommand() {
@@ -129,21 +144,21 @@ func handleCommand(m *tgbotapi.Message, cfg *Config) {
 	case "search":
 		args := m.CommandArguments()
 		if args == "" {
-			botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, "⚠️ /search <email>"))
+			botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, "Use: /search <email>"))
 			return
 		}
-		clients, err := searchClients(args)
-		if err != nil || len(clients) == 0 {
-			botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, "❌ Не найдено"))
+		client, err := getClientByEmail(args)
+		if err != nil {
+			botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, "Not found"))
 			return
 		}
-		showClientInfo(m.Chat.ID, 0, clients[0].Email, cfg)
+		showClientInfo(m.Chat.ID, 0, client, cfg)
 	}
 }
 
 func handleCallback(cb *tgbotapi.CallbackQuery, cfg *Config) {
 	if !isAdmin(cb.From.ID) {
-		botAPI.AnswerCallbackQuery(tgbotapi.NewCallback(cb.ID, "Нет доступа"))
+		answerCallback(cb, "No access")
 		return
 	}
 
@@ -153,34 +168,48 @@ func handleCallback(cb *tgbotapi.CallbackQuery, cfg *Config) {
 
 	switch {
 	case data == "back" || data == "upd":
+		answerCallback(cb, "")
 		showMain(chatID, cfg)
 	case data == "srv":
+		answerCallback(cb, "")
 		showServer(chatID, msgID)
 	case data == "cli":
+		answerCallback(cb, "")
 		showClientsMenu(chatID, msgID)
 	case data == "traf":
+		answerCallback(cb, "")
 		showTrafficMenu(chatID, msgID)
 	case data == "serv":
+		answerCallback(cb, "")
 		showMaintenanceMenu(chatID, msgID)
 	case strings.HasPrefix(data, "client:"):
 		email := strings.TrimPrefix(data, "client:")
-		showClientInfo(chatID, msgID, email, cfg)
+		answerCallback(cb, "")
+		client, err := getClientByEmail(email)
+		if err != nil {
+			botAPI.Send(tgbotapi.NewMessage(chatID, "Client not found"))
+			return
+		}
+		showClientInfo(chatID, msgID, client, cfg)
 	case data == "reset_date":
 		if state, ok := userState[cb.From.ID]; ok && strings.HasPrefix(state, "viewing:") {
 			email := strings.TrimPrefix(state, "viewing:")
 			userState[cb.From.ID] = "awaiting_date:" + email
-			botAPI.AnswerCallbackQuery(tgbotapi.NewCallback(cb.ID, "Введите дату"))
-			botAPI.Send(tgbotapi.NewMessage(chatID, "⏳ Введите дату:\n<b>02.02.2027 12:00</b>\nили\n<b>02.02.2027</b>"))
+			answerCallback(cb, "Enter date")
+			botAPI.Send(tgbotapi.NewMessage(chatID, "Enter date:\n02.02.2027 12:00\nor\n02.02.2027"))
 		}
 	case data == "reset_traffic":
 		if state, ok := userState[cb.From.ID]; ok && strings.HasPrefix(state, "viewing:") {
 			email := strings.TrimPrefix(state, "viewing:")
 			db.Exec("UPDATE xray_client_stats SET up=0, down=0 WHERE email=?", email)
-			botAPI.AnswerCallbackQuery(tgbotapi.NewCallback(cb.ID, "Сброшено"))
-			showClientInfo(chatID, msgID, email, cfg)
+			answerCallback(cb, "Reset")
+			client, err := getClientByEmail(email)
+			if err == nil {
+				showClientInfo(chatID, msgID, client, cfg)
+			}
 		}
 	case data == "toggle_client":
-		botAPI.AnswerCallbackQuery(tgbotapi.NewCallback(cb.ID, "В разработке"))
+		answerCallback(cb, "WIP")
 	}
 }
 
@@ -205,21 +234,34 @@ func handleTextInput(m *tgbotapi.Message, cfg *Config) {
 		}
 
 		if err != nil {
-			botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, "❌ Ошибка формата. Введите:\n<b>02.02.2027 12:00</b>"))
+			botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, "Bad format. Use: 02.02.2027 12:00"))
 			return
 		}
 
 		dateMs := parsed.UnixMilli()
 		_, err = db.Exec("UPDATE xray_client_stats SET expiry_time=? WHERE email=?", dateMs, email)
 		if err != nil {
-			botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, "❌ "+err.Error()))
+			botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, "Error: "+err.Error()))
 			return
 		}
 
 		delete(userState, m.From.ID)
-		botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, fmt.Sprintf("✅ Дата обновлена: %s", parsed.Format("02.01.2006 15:04"))))
-		showClientInfo(m.Chat.ID, 0, email, cfg)
+		botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, fmt.Sprintf("Date updated: %s", parsed.Format("02.01.2006 15:04"))))
+		client, err := getClientByEmail(email)
+		if err == nil {
+			showClientInfo(m.Chat.ID, 0, client, cfg)
+		}
 	}
+}
+
+func getClientByEmail(email string) (*ClientInfo, error) {
+	var c ClientInfo
+	err := db.QueryRow("SELECT c.email, c.enable, c.expiry_time, c.total_gb, c.up, c.down, i.remark FROM xray_client_stats c LEFT JOIN xray_inbounds i ON c.inbound_id=i.id WHERE c.email=?", email).
+		Scan(&c.Email, &c.Enable, &c.ExpiryTime, &c.TotalGB, &c.Up, &c.Down, &c.Inbound)
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
 }
 
 func showMain(chatID int64, cfg *Config) {
@@ -230,28 +272,28 @@ func showMain(chatID int64, cfg *Config) {
 	db.QueryRow("SELECT COUNT(*) FROM xray_online_clients").Scan(&online)
 	db.QueryRow("SELECT COALESCE(SUM(up),0), COALESCE(SUM(down),0) FROM xray_inbounds").Scan(&up, &down)
 
-	text := fmt.Sprintf("<b>🌐 Panel › Main</b>\n\n🖥 <b>Хост:</b> %s\n🚀 <b>Версия:</b> %s\n📡 <b>Inbounds:</b> %d\n👥 <b>Clients:</b> %d\n🌍 <b>Онлайн:</b> %d\n🚦 <b>Трафик:</b> %s (↑%s, ↓%s)",
+	text := fmt.Sprintf("Panel - Main\n\nHost: %s\nVersion: %s\nInbounds: %d\nClients: %d\nOnline: %d\nTraffic: %s (up %s, down %s)",
 		cfg.Server.Host, cfg.Server.Version, inbounds, clients, online,
 		FormatBytes(up+down), FormatBytes(up), FormatBytes(down))
 
 	msg := tgbotapi.NewMessage(chatID, text)
-	msg.ParseMode = "HTML"
-	msg.ReplyMarkup = &mainKeyboard()
+	kb := mainKeyboard()
+	msg.ReplyMarkup = &kb
 	botAPI.Send(msg)
 }
 
 func mainKeyboard() tgbotapi.InlineKeyboardMarkup {
 	return tgbotapi.NewInlineKeyboardMarkup(
 		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("🖥 Сервер", "srv"),
-			tgbotapi.NewInlineKeyboardButtonData("👥 Клиенты", "cli"),
+			tgbotapi.NewInlineKeyboardButtonData("Server", "srv"),
+			tgbotapi.NewInlineKeyboardButtonData("Clients", "cli"),
 		),
 		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("🚦 Трафик", "traf"),
-			tgbotapi.NewInlineKeyboardButtonData("⚙️ Обслуживание", "serv"),
+			tgbotapi.NewInlineKeyboardButtonData("Traffic", "traf"),
+			tgbotapi.NewInlineKeyboardButtonData("Service", "serv"),
 		),
 		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("🔄 Обновить", "upd"),
+			tgbotapi.NewInlineKeyboardButtonData("Refresh", "upd"),
 		),
 	)
 }
@@ -259,60 +301,48 @@ func mainKeyboard() tgbotapi.InlineKeyboardMarkup {
 func backKeyboard() tgbotapi.InlineKeyboardMarkup {
 	return tgbotapi.NewInlineKeyboardMarkup(
 		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("⬅️ Back", "back"),
+			tgbotapi.NewInlineKeyboardButtonData("Back", "back"),
 		),
 	)
 }
 
-func showClientInfo(chatID int64, msgID int, email string, cfg *Config) {
-	var cEmail, inbound string
-	var enable bool
-	var expiryTime, totalGB, up, down int64
+func showClientInfo(chatID int64, msgID int, client *ClientInfo, cfg *Config) {
+	userState[chatID] = "viewing:" + client.Email
 
-	err := db.QueryRow("SELECT c.email, c.enable, c.expiry_time, c.total_gb, c.up, c.down, i.remark FROM xray_client_stats c LEFT JOIN xray_inbounds i ON c.inbound_id=i.id WHERE c.email=?", email).
-		Scan(&cEmail, &enable, &expiryTime, &totalGB, &up, &down, &inbound)
-	if err != nil {
-		botAPI.Send(tgbotapi.NewMessage(chatID, "❌ Клиент не найден"))
-		return
+	status := "Yes"
+	if !client.Enable {
+		status = "No"
 	}
 
-	userState[chatID] = "viewing:" + email
-
-	status := "✅ Да"
-	if !enable {
-		status = "❌ Нет"
-	}
-
-	expiry := "∞ Безлимит"
-	if expiryTime > 0 {
-		t := time.Unix(expiryTime/1000, 0)
+	expiry := "Unlimited"
+	if client.ExpiryTime > 0 {
+		t := time.Unix(client.ExpiryTime/1000, 0)
 		if t.Before(time.Now()) {
-			expiry = fmt.Sprintf("❌ Истёк (%s)", t.Format("02.01.2006"))
+			expiry = fmt.Sprintf("Expired (%s)", t.Format("02.01.2006"))
 		} else {
 			days := int(time.Until(t).Hours() / 24)
-			expiry = fmt.Sprintf("%s (ост. %d дн.)", t.Format("02.01.2006"), days)
+			expiry = fmt.Sprintf("%s (%d days left)", t.Format("02.01.2006"), days)
 		}
 	}
 
-	total := "∞ Безлимит"
-	if totalGB > 0 {
-		total = fmt.Sprintf("%s / %s", FormatBytes(up+down), FormatBytes(totalGB))
+	total := "Unlimited"
+	if client.TotalGB > 0 {
+		total = fmt.Sprintf("%s / %s", FormatBytes(client.Up+client.Down), FormatBytes(client.TotalGB))
 	} else {
-		total = fmt.Sprintf("↑%s ↓%s / ∞", FormatBytes(up), FormatBytes(down))
+		total = fmt.Sprintf("up %s down %s / Unlimited", FormatBytes(client.Up), FormatBytes(client.Down))
 	}
 
-	text := fmt.Sprintf("<b>📱 Panel › Client</b>\n\n📧 <b>Email:</b> %s\n🔗 <b>Inbounds:</b> %s\n🚩 <b>Активен:</b> %s\n🌐 <b>Статус:</b> Не в сети\n💡 <b>Активен:</b> %s\n📅 <b>Дата окончания:</b> %s\n⬆️ <b>Загрузка:</b> %s\n⬇️ <b>Загрузка:</b> %s\n📊 <b>Всего:</b> %s",
-		cEmail, inbound, status, status, expiry, FormatBytes(up), FormatBytes(down), total)
+	text := fmt.Sprintf("Panel - Client\n\nEmail: %s\nInbounds: %s\nActive: %s\nStatus: Offline\nEnabled: %s\nExpiry: %s\nUpload: %s\nDownload: %s\nTotal: %s",
+		client.Email, client.Inbound, status, status, expiry, FormatBytes(client.Up), FormatBytes(client.Down), total)
 
+	kb := clientKeyboard(client.Email)
 	if msgID > 0 {
 		msg := tgbotapi.NewEditMessageText(chatID, msgID, text)
-		msg.ParseMode = "HTML"
-		msg.ReplyMarkup = &clientKeyboard(email)
+		msg.ReplyMarkup = &kb
 		botAPI.Send(msg)
 	} else {
 		msg := tgbotapi.NewMessage(chatID, text)
-		msg.ParseMode = "HTML"
-		msg.ReplyMarkup = &clientKeyboard(email)
+		msg.ReplyMarkup = &kb
 		botAPI.Send(msg)
 	}
 }
@@ -320,87 +350,75 @@ func showClientInfo(chatID int64, msgID int, email string, cfg *Config) {
 func clientKeyboard(email string) tgbotapi.InlineKeyboardMarkup {
 	return tgbotapi.NewInlineKeyboardMarkup(
 		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("🔄 Обновить", "client:"+email),
+			tgbotapi.NewInlineKeyboardButtonData("Refresh", "client:"+email),
 		),
 		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("📊 Сбросить трафик", "reset_traffic"),
-			tgbotapi.NewInlineKeyboardButtonData("📦 Лимит трафика", "limit_traffic"),
+			tgbotapi.NewInlineKeyboardButtonData("Reset Traffic", "reset_traffic"),
+			tgbotapi.NewInlineKeyboardButtonData("Traffic Limit", "limit_traffic"),
 		),
 		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("📅 Изменить дату окончания", "reset_date"),
+			tgbotapi.NewInlineKeyboardButtonData("Change Expiry Date", "reset_date"),
 		),
 		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("📋 Лог IP", "log_ip"),
-			tgbotapi.NewInlineKeyboardButtonData("🔢 Лимит IP", "limit_ip"),
+			tgbotapi.NewInlineKeyboardButtonData("IP Log", "log_ip"),
+			tgbotapi.NewInlineKeyboardButtonData("IP Limit", "limit_ip"),
 		),
 		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("🔗 Links", "links"),
-			tgbotapi.NewInlineKeyboardButtonData("📱 QR code", "qr"),
+			tgbotapi.NewInlineKeyboardButtonData("Links", "links"),
+			tgbotapi.NewInlineKeyboardButtonData("QR code", "qr"),
 		),
 		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("⚡ Вкл./Выкл.", "toggle_client"),
+			tgbotapi.NewInlineKeyboardButtonData("On/Off", "toggle_client"),
 		),
 		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("⬅️ Back", "back"),
+			tgbotapi.NewInlineKeyboardButtonData("Back", "back"),
 		),
 	)
 }
 
 func showServer(chatID int64, msgID int) {
-	text := "<b>🖥 Сервер</b>\n\n✅ <b>Состояние:</b> работает\n🟢 <b>Онлайн</b>"
+	text := "Server\n\nStatus: working\nOnline"
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, text)
-	msg.ReplyMarkup = &backKeyboard()
+	kb := backKeyboard()
+	msg.ReplyMarkup = &kb
 	botAPI.Send(msg)
 }
 
 func showClientsMenu(chatID int64, msgID int) {
-	text := "<b>👥 Клиенты</b>"
+	text := "Clients"
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, text)
-	msg.ReplyMarkup = &tgbotapi.NewInlineKeyboardMarkup(
-		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("👥 Все клиенты", "all_clients")),
-		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("➕ Новый клиент", "new_client")),
-		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("📢 Рассылка", "broadcast")),
-		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("⬅️ Back", "back")),
+	kb := tgbotapi.NewInlineKeyboardMarkup(
+		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("All clients", "all_clients")),
+		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("New client", "new_client")),
+		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("Broadcast", "broadcast")),
+		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("Back", "back")),
 	)
+	msg.ReplyMarkup = &kb
 	botAPI.Send(msg)
 }
 
 func showTrafficMenu(chatID int64, msgID int) {
-	text := "<b>🚦 Трафик</b>"
+	text := "Traffic"
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, text)
-	msg.ReplyMarkup = &tgbotapi.NewInlineKeyboardMarkup(
-		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("📊 Топ по трафику", "top_traffic")),
-		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("⚠️ Скоро конец", "expiring")),
-		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("⬅️ Back", "back")),
+	kb := tgbotapi.NewInlineKeyboardMarkup(
+		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("Top traffic", "top_traffic")),
+		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("Expiring soon", "expiring")),
+		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("Back", "back")),
 	)
+	msg.ReplyMarkup = &kb
 	botAPI.Send(msg)
 }
 
 func showMaintenanceMenu(chatID int64, msgID int) {
-	text := "<b>⚙️ Обслуживание</b>"
+	text := "Service"
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, text)
-	msg.ReplyMarkup = &tgbotapi.NewInlineKeyboardMarkup(
-		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("💾 Бэкап БД", "backup")),
-		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("📄 Лог банов", "banlog")),
-		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("♻️ Restart Xray", "xray_restart")),
-		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("🔄 Сбросить весь трафик", "traffic_reset")),
-		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("⬅️ Back", "back")),
+	kb := tgbotapi.NewInlineKeyboardMarkup(
+		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("Backup DB", "backup")),
+		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("Ban log", "banlog")),
+		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("Restart Xray", "xray_restart")),
+		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("Reset all traffic", "traffic_reset")),
+		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("Back", "back")),
 	)
+	msg.ReplyMarkup = &kb
 	botAPI.Send(msg)
-}
-
-func searchClients(query string) ([]map[string]interface{}, error) {
-	rows, err := db.Query("SELECT email FROM xray_client_stats WHERE email LIKE ? LIMIT 20", "%"+query+"%")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var clients []map[string]interface{}
-	for rows.Next() {
-		var email string
-		if rows.Scan(&email) == nil {
-			clients = append(clients, map[string]interface{}{"email": email})
-		}
-	}
-	return clients, nil
 }
