@@ -1,7 +1,17 @@
-# Secrets — NEVER commit
+# Secrets
 config.yaml
 *.env
 /etc/xui-bot/
 
 # Build artifacts
 xui-bot-linux-*
+*.exe
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
