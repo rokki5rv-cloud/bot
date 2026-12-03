@@ -9,57 +9,149 @@ INSTALL_DIR="/opt/xui-bot"
 CONFIG_DIR="/etc/xui-bot"
 SERVICE="xui-bot"
 
-echo -e "${CYAN}${BOLD}╔══════════════════════════════════════════════╗${NC}"
-echo -e "${CYAN}${BOLD}║        xui-bot installer  v1.6.0             ║${NC}"
-echo -e "${CYAN}${BOLD}╚══════════════════════════════════════════════╝${NC}"
+show_menu() {
+    echo ""
+    echo -e "${CYAN}${BOLD}╔══════════════════════════════════════════════╗${NC}"
+    echo -e "${CYAN}${BOLD}║        xui-bot installer  v2.2.0             ║${NC}"
+    echo -e "${CYAN}${BOLD}╚══════════════════════════════════════════════╝${NC}"
+    echo ""
+    echo -e "${YELLOW}Выберите действие:${NC}"
+    echo "  1) Установить бота"
+    echo "  2) Обновить бота"
+    echo "  3) Удалить бота"
+    echo "  4) Настроить (токен/ID)"
+    echo "  5) Выйти"
+    echo ""
+    read -rp "Ваш выбор [1-5]: " choice
+}
 
-[ "$EUID" -ne 0 ] && { echo -e "${RED}❌ Run as root${NC}"; exit 1; }
+install_bot() {
+    echo ""
+    echo -e "${YELLOW}📥 Установка xui-bot...${NC}"
 
-echo ""
-echo -e "${YELLOW}📱 Step 1: Bot token${NC}"
-echo "   Open @BotFather → /newbot or /token"
-echo ""
-read -rp "   Paste token: " BOT_TOKEN
-BOT_TOKEN=$(echo "$BOT_TOKEN" | tr -d '[:space:]')
-if [ -z "$BOT_TOKEN" ]; then
-    echo -e "${RED}❌ Token cannot be empty${NC}"
-    exit 1
-fi
-echo -e "   ${GREEN}✓ Token saved${NC}"
+    [ "$EUID" -ne 0 ] && { echo -e "${RED}❌ Запустите от root${NC}"; return; }
 
-echo ""
-echo -e "${YELLOW}👤 Step 2: Admin Telegram ID${NC}"
-echo "   Open @userinfobot → /start"
-echo ""
-read -rp "   Your ID: " ADMIN_ID
-ADMIN_ID=$(echo "$ADMIN_ID" | tr -d '[:space:]')
-if [ -z "$ADMIN_ID" ]; then
-    echo -e "${RED}❌ ID cannot be empty${NC}"
-    exit 1
-fi
-echo -e "   ${GREEN}✓ ID saved: $ADMIN_ID${NC}"
+    ARCH=$(uname -m)
+    [ "$ARCH" = "x86_64" ] && GOARCH="amd64" || GOARCH="arm64"
+    echo -e "${BLUE}📦 Архитектура: ${GOARCH}${NC}"
 
-echo ""
-read -rp "   Panel host [Enter for auto]: " PANEL_HOST
-[ -z "$PANEL_HOST" ] && PANEL_HOST=$(hostname -f 2>/dev/null || echo "localhost")
+    mkdir -p "$INSTALL_DIR" "$CONFIG_DIR"
 
-ARCH=$(uname -m)
-[ "$ARCH" = "x86_64" ] && GOARCH="amd64" || GOARCH="arm64"
-echo -e "\n${BLUE}📦 Arch: ${GOARCH}${NC}"
+    LATEST_URL=$(curl -s "https://api.github.com/repos/$REPO/releases/latest" \
+      | grep "browser_download_url.*linux-$GOARCH\"" | cut -d '"' -f 4)
 
-mkdir -p "$INSTALL_DIR" "$CONFIG_DIR"
-LATEST_URL=$(curl -s "https://api.github.com/repos/$REPO/releases/latest" \
-  | grep "browser_download_url.*linux-$GOARCH\"" | cut -d '"' -f 4)
+    [ -z "$LATEST_URL" ] && { echo -e "${RED}❌ Релиз не найден${NC}"; return; }
 
-[ -z "$LATEST_URL" ] && { echo -e "${RED}❌ Release not found${NC}"; exit 1; }
+    echo -e "${BLUE}📥 Скачиваю...${NC}"
+    curl -L "$LATEST_URL" -o "$INSTALL_DIR/$SERVICE"
+    chmod +x "$INSTALL_DIR/$SERVICE"
 
-echo -e "${BLUE}📥 Downloading...${NC}"
-curl -L "$LATEST_URL" -o "$INSTALL_DIR/$SERVICE"
-chmod +x "$INSTALL_DIR/$SERVICE"
+    cat > /etc/systemd/system/$SERVICE.service << SVCEOF
+[Unit]
+Description=xui Telegram Bot
+After=network.target
 
-if [ -f "$CONFIG_DIR/config.yaml" ]; then
-    echo -e "${YELLOW}⚠️  config.yaml exists — keeping it${NC}"
-else
+[Service]
+Type=simple
+User=root
+WorkingDirectory=$INSTALL_DIR
+ExecStart=$INSTALL_DIR/$SERVICE
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+SVCEOF
+
+    ln -sf "$CONFIG_DIR/config.yaml" "$INSTALL_DIR/config.yaml"
+    systemctl daemon-reload
+    systemctl enable $SERVICE
+
+    echo -e "${GREEN}✅ Бинарник установлен${NC}"
+    echo -e "${YELLOW}⚠️  Теперь запустите '4) Настроить' для ввода токена и ID${NC}"
+}
+
+update_bot() {
+    echo ""
+    echo -e "${YELLOW}🔄 Обновление xui-bot...${NC}"
+
+    [ ! -d "$INSTALL_DIR" ] && { echo -e "${RED}❌ Сначала установите (опция 1)${NC}"; return; }
+
+    systemctl stop $SERVICE 2>/dev/null
+
+    ARCH=$(uname -m)
+    [ "$ARCH" = "x86_64" ] && GOARCH="amd64" || GOARCH="arm64"
+
+    LATEST_URL=$(curl -s "https://api.github.com/repos/$REPO/releases/latest" \
+      | grep "browser_download_url.*linux-$GOARCH\"" | cut -d '"' -f 4)
+
+    [ -z "$LATEST_URL" ] && { echo -e "${RED}❌ Релиз не найден${NC}"; return; }
+
+    curl -L "$LATEST_URL" -o "$INSTALL_DIR/$SERVICE"
+    chmod +x "$INSTALL_DIR/$SERVICE"
+
+    systemctl start $SERVICE
+
+    echo -e "${GREEN}✅ Обновлено и запущено${NC}"
+}
+
+uninstall_bot() {
+    echo ""
+    echo -e "${YELLOW}🗑️  Удаление xui-bot...${NC}"
+    read -rp "Вы уверены? [y/N]: " confirm
+
+    if [[ "$confirm" =~ ^[Yy]$ ]]; then
+        systemctl stop $SERVICE 2>/dev/null
+        systemctl disable $SERVICE 2>/dev/null
+        rm -f /etc/systemd/system/$SERVICE.service
+        rm -rf "$INSTALL_DIR"
+        rm -rf "$CONFIG_DIR"
+        systemctl daemon-reload
+        echo -e "${GREEN}✅ Удалено${NC}"
+    else
+        echo "Отмена"
+    fi
+}
+
+configure_bot() {
+    echo ""
+    echo -e "${YELLOW}⚙️  Настройка xui-bot...${NC}"
+
+    if [ ! -d "$INSTALL_DIR" ]; then
+        echo -e "${RED}❌ Сначала установите бота (опция 1)${NC}"
+        return
+    fi
+
+    echo ""
+    echo -e "${YELLOW}📱 Шаг 1: Bot token${NC}"
+    echo "   Откройте @BotFather -> /newbot или /token"
+    echo ""
+    read -rp "   Вставьте токен: " BOT_TOKEN
+    BOT_TOKEN=$(echo "$BOT_TOKEN" | tr -d '[:space:]')
+
+    if [ -z "$BOT_TOKEN" ]; then
+        echo -e "${RED}❌ Токен не может быть пустым${NC}"
+        return
+    fi
+    echo -e "   ${GREEN}✓ Токен сохранён${NC}"
+
+    echo ""
+    echo -e "${YELLOW}👤 Шаг 2: Admin Telegram ID${NC}"
+    echo "   Откройте @userinfobot -> /start"
+    echo ""
+    read -rp "   Ваш ID: " ADMIN_ID
+    ADMIN_ID=$(echo "$ADMIN_ID" | tr -d '[:space:]')
+
+    if [ -z "$ADMIN_ID" ]; then
+        echo -e "${RED}❌ ID не может быть пустым${NC}"
+        return
+    fi
+    echo -e "   ${GREEN}✓ ID сохранён: $ADMIN_ID${NC}"
+
+    echo ""
+    read -rp "   Хост панели [Enter для авто]: " PANEL_HOST
+    [ -z "$PANEL_HOST" ] && PANEL_HOST=$(hostname -f 2>/dev/null || echo "localhost")
+
     cat > "$CONFIG_DIR/config.yaml" << CFGEOF
 bot_token: "$BOT_TOKEN"
 
@@ -78,37 +170,31 @@ server:
   host: "$PANEL_HOST"
   panel_version: "3.12.0"
 CFGEOF
-    echo -e "${GREEN}✅ Config created${NC}"
-fi
 
-cat > /etc/systemd/system/$SERVICE.service << SVCEOF
-[Unit]
-Description=xui Telegram Bot
-After=network.target
+    chmod 600 "$CONFIG_DIR/config.yaml"
+    echo -e "${GREEN}✅ Конфиг сохранён: $CONFIG_DIR/config.yaml${NC}"
 
-[Service]
-Type=simple
-User=root
-WorkingDirectory=$INSTALL_DIR
-ExecStart=$INSTALL_DIR/$SERVICE
-Restart=always
-RestartSec=10
+    echo ""
+    read -rp "Запустить бота сейчас? [Y/n]: " start_now
+    if [[ ! "$start_now" =~ ^[Nn]$ ]]; then
+        systemctl restart $SERVICE
+        echo -e "${GREEN}✅ Бот запущен${NC}"
+    fi
+}
 
-[Install]
-WantedBy=multi-user.target
-SVCEOF
+# Главный цикл
+while true; do
+    show_menu
 
-ln -sf "$CONFIG_DIR/config.yaml" "$INSTALL_DIR/config.yaml"
+    case $choice in
+        1) install_bot ;;
+        2) update_bot ;;
+        3) uninstall_bot ;;
+        4) configure_bot ;;
+        5) echo -e "${GREEN}До свидания!${NC}"; exit 0 ;;
+        *) echo -e "${RED}Неверный выбор${NC}" ;;
+    esac
 
-systemctl daemon-reload
-systemctl enable $SERVICE
-systemctl restart $SERVICE
-
-echo ""
-echo -e "${GREEN}${BOLD}╔══════════════════════════════════════════════╗${NC}"
-echo -e "${GREEN}${BOLD}║              ✅ Installed!                   ║${NC}"
-echo -e "${GREEN}${BOLD}╚══════════════════════════════════════════════╝${NC}"
-echo ""
-echo -e "  ${CYAN}systemctl status $SERVICE${NC}"
-echo -e "  ${CYAN}journalctl -u $SERVICE -f${NC}"
-echo ""
+    echo ""
+    read -rp "Нажмите Enter для продолжения..."
+done
