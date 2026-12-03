@@ -25,6 +25,7 @@ echo "   3. Paste token here (format: 123456:AAH...)"
 echo ""
 while true; do
     read -rp "   Bot token: " BOT_TOKEN
+    BOT_TOKEN=$(echo "$BOT_TOKEN" | tr -d '[:space:]')
     if [[ "$BOT_TOKEN" == *":"* ]] && [[ ${#BOT_TOKEN} -gt 20 ]]; then
         echo -e "   ${GREEN}✓ Token format OK${NC}"
         break
@@ -41,11 +42,12 @@ echo "   3. Paste your numeric ID"
 echo ""
 while true; do
     read -rp "   Admin ID: " ADMIN_ID
-    if [[ "$ADMIN_ID" =~ ^[0-9]+$ ]]; then
+    ADMIN_ID=$(echo "$ADMIN_ID" | tr -d '[:space:]')
+    if [[ -n "$ADMIN_ID" ]] && [[ "$ADMIN_ID" =~ ^[0-9]+$ ]]; then
         echo -e "   ${GREEN}✓ ID format OK${NC}"
         break
     fi
-    echo -e "   ${RED}✗ Must be a number, e.g. 987654321${NC}"
+    echo -e "   ${RED}✗ Enter a number (e.g. 987654321) or press Enter to skip${NC}"
 done
 
 # === Поле 3: host (опционально) ===
