@@ -1,6 +1,17 @@
 #!/bin/bash
 set -e
 
+# ═══════════════════════════════════════════
+#  Если запущен через pipe (curl | bash) —
+#  скачать себя в /tmp и перезапустить
+# ═══════════════════════════════════════════
+if [ ! -t 0 ]; then
+    TMP="/tmp/xui-bot-install-$$"
+    curl -sSL "https://raw.githubusercontent.com/rokki5rv-cloud/bot/main/scripts/install.sh" -o "$TMP"
+    chmod +x "$TMP"
+    exec bash "$TMP" "$@"
+fi
+
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
 BLUE='\033[0;34m'; CYAN='\033[0;36m'; BOLD='\033[1m'; NC='\033[0m'
 
@@ -68,7 +79,6 @@ SVCEOF
     systemctl enable $SERVICE
 
     echo -e "${GREEN}✅ Бинарник установлен${NC}"
-    echo -e "${YELLOW}⚠️  Теперь запустите '4) Настроить' для ввода токена и ID${NC}"
 }
 
 update_bot() {
@@ -182,12 +192,31 @@ CFGEOF
     fi
 }
 
-# Главный цикл
+# ═══════════════════════════════════════════
+#  ГЛАВНЫЙ ЦИКЛ
+# ═══════════════════════════════════════════
+
+# Если конфиг не существует — сразу предложить настройку
+NEED_CONFIG=0
+if [ ! -f "$CONFIG_DIR/config.yaml" ] && [ -d "$INSTALL_DIR" ]; then
+    NEED_CONFIG=1
+fi
+
 while true; do
+    # После установки бинарника без конфига — сразу в настройку
+    if [ "$NEED_CONFIG" -eq 1 ]; then
+        echo ""
+        echo -e "${YELLOW}⚠️  Бот установлен, но конфиг не найден${NC}"
+        echo -e "${YELLOW}⚙️  Переходим к настройке...${NC}"
+        configure_bot
+        NEED_CONFIG=0
+        continue
+    fi
+
     show_menu
 
     case $choice in
-        1) install_bot ;;
+        1) install_bot; NEED_CONFIG=1 ;;
         2) update_bot ;;
         3) uninstall_bot ;;
         4) configure_bot ;;
