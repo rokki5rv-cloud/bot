@@ -115,7 +115,6 @@ func formatUptime(secs int64) string {
 	return fmt.Sprintf("%dм", m)
 }
 
-// Прогресс-бар: pct 0..1, width — количество блоков
 func progressBar(pct float64, width int) string {
 	if pct < 0 {
 		pct = 0
@@ -215,12 +214,63 @@ func cancelKeyboard() *tgbotapi.InlineKeyboardMarkup {
 	return &kb
 }
 
-func backKeyboard() tgbotapi.InlineKeyboardMarkup {
-	return tgbotapi.NewInlineKeyboardMarkup(
+func backKeyboard() *tgbotapi.InlineKeyboardMarkup {
+	kb := tgbotapi.NewInlineKeyboardMarkup(
 		tgbotapi.NewInlineKeyboardRow(
 			tgbotapi.NewInlineKeyboardButtonData("◀️ Назад", "back"),
 		),
 	)
+	return &kb
+}
+
+func mainKeyboard() *tgbotapi.InlineKeyboardMarkup {
+	kb := tgbotapi.NewInlineKeyboardMarkup(
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("🖥 Сервер", "srv"),
+			tgbotapi.NewInlineKeyboardButtonData("👥 Клиенты", "cli"),
+		),
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("🚦 Трафик", "traf"),
+			tgbotapi.NewInlineKeyboardButtonData("⚙️ Обслуживание", "serv"),
+		),
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("🔍 Поиск", "search_email"),
+		),
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("🔄 Обновить", "upd"),
+		),
+	)
+	return &kb
+}
+
+func clientKeyboard(email string) *tgbotapi.InlineKeyboardMarkup {
+	kb := tgbotapi.NewInlineKeyboardMarkup(
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("🔄 Обновить", "client:"+email),
+		),
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("📊 Сбросить трафик", "reset_traffic"),
+			tgbotapi.NewInlineKeyboardButtonData("📦 Лимит трафика", "limit_traffic"),
+		),
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("📅 Изменить дату", "reset_date"),
+		),
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("📋 IP список", "ip_list"),
+			tgbotapi.NewInlineKeyboardButtonData("🔢 Лимит IP", "limit_ip"),
+		),
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("🔗 Ссылки", "links"),
+			tgbotapi.NewInlineKeyboardButtonData("📱 QR код", "qr"),
+		),
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("⚡ Вкл./Выкл.", "toggle_client"),
+		),
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("◀️ Назад", "back"),
+		),
+	)
+	return &kb
 }
 
 // ═══════════════════════════════════════
@@ -400,7 +450,7 @@ func handleCallback(cb *tgbotapi.CallbackQuery, cfg *Config) {
 			text := fmt.Sprintf("📋 <b>IP список</b>\n\n📧 <code>%s</code>\n\n%s", email, ips)
 			msg := tgbotapi.NewEditMessageText(chatID, msgID, text)
 			msg.ParseMode = "HTML"
-			msg.ReplyMarkup = &backKeyboard()
+			msg.ReplyMarkup = backKeyboard()
 			botAPI.Send(msg)
 		}
 
@@ -605,27 +655,8 @@ func showMain(chatID int64, cfg *Config) {
 
 	msg := tgbotapi.NewMessage(chatID, text)
 	msg.ParseMode = "HTML"
-	msg.ReplyMarkup = &mainKeyboard()
+	msg.ReplyMarkup = mainKeyboard()
 	botAPI.Send(msg)
-}
-
-func mainKeyboard() tgbotapi.InlineKeyboardMarkup {
-	return tgbotapi.NewInlineKeyboardMarkup(
-		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("🖥 Сервер", "srv"),
-			tgbotapi.NewInlineKeyboardButtonData("👥 Клиенты", "cli"),
-		),
-		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("🚦 Трафик", "traf"),
-			tgbotapi.NewInlineKeyboardButtonData("⚙️ Обслуживание", "serv"),
-		),
-		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("🔍 Поиск", "search_email"),
-		),
-		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("🔄 Обновить", "upd"),
-		),
-	)
 }
 
 func showServer(chatID int64, msgID int, cfg *Config) {
@@ -648,7 +679,7 @@ func showServer(chatID int64, msgID int, cfg *Config) {
 	)
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, text)
 	msg.ParseMode = "HTML"
-	msg.ReplyMarkup = &backKeyboard()
+	msg.ReplyMarkup = backKeyboard()
 	botAPI.Send(msg)
 }
 
@@ -698,21 +729,6 @@ func showClientInfo(chatID int64, msgID int, client *ClientInfo, cfg *Config) {
 			"💡 Enabled: %s\n"+
 			"📅 Expiry:  %s\n"+
 			"🔢 IP Limit: %s\n\n"+
-			"📊 Traffic: %s\n"+
-			"     %s",
-		client.Email, client.Inbound,
-		status, onlineStatus, status, expiry, ipLimit,
-		trafficLine, trafficLine,
-	)
-	// Убираем дублирование — пересобираем чище
-	text = fmt.Sprintf(
-		"📱 <b>Client › %s</b>\n\n"+
-			"🔗 Inbound: %s\n"+
-			"🚩 Active:  %s\n"+
-			"🌐 Status:  %s\n"+
-			"💡 Enabled: %s\n"+
-			"📅 Expiry:  %s\n"+
-			"🔢 IP Limit: %s\n\n"+
 			"📊 Traffic:\n"+
 			"     ↑ %s\n"+
 			"     ↓ %s\n"+
@@ -726,43 +742,14 @@ func showClientInfo(chatID int64, msgID int, client *ClientInfo, cfg *Config) {
 	if msgID > 0 {
 		msg := tgbotapi.NewEditMessageText(chatID, msgID, text)
 		msg.ParseMode = "HTML"
-		msg.ReplyMarkup = &kb
+		msg.ReplyMarkup = kb
 		botAPI.Send(msg)
 	} else {
 		msg := tgbotapi.NewMessage(chatID, text)
 		msg.ParseMode = "HTML"
-		msg.ReplyMarkup = &kb
+		msg.ReplyMarkup = kb
 		botAPI.Send(msg)
 	}
-}
-
-func clientKeyboard(email string) tgbotapi.InlineKeyboardMarkup {
-	return tgbotapi.NewInlineKeyboardMarkup(
-		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("🔄 Обновить", "client:"+email),
-		),
-		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("📊 Сбросить трафик", "reset_traffic"),
-			tgbotapi.NewInlineKeyboardButtonData("📦 Лимит трафика", "limit_traffic"),
-		),
-		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("📅 Изменить дату", "reset_date"),
-		),
-		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("📋 IP список", "ip_list"),
-			tgbotapi.NewInlineKeyboardButtonData("🔢 Лимит IP", "limit_ip"),
-		),
-		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("🔗 Ссылки", "links"),
-			tgbotapi.NewInlineKeyboardButtonData("📱 QR код", "qr"),
-		),
-		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("⚡ Вкл./Выкл.", "toggle_client"),
-		),
-		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("◀️ Назад", "back"),
-		),
-	)
 }
 
 func showClientsMenu(chatID int64, msgID int) {
@@ -882,7 +869,7 @@ func showTopTraffic(chatID int64, msgID int) {
 
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, "📊 <b>Top Traffic</b>\n\n"+text)
 	msg.ParseMode = "HTML"
-	msg.ReplyMarkup = &backKeyboard()
+	msg.ReplyMarkup = backKeyboard()
 	botAPI.Send(msg)
 }
 
@@ -902,7 +889,6 @@ func showExpiring(chatID int64, msgID int) {
 		rows.Scan(&email, &expiry)
 		t := time.Unix(expiry/1000, 0)
 		days := int(time.Until(t).Hours() / 24)
-		// прогресс-бар: 7 дней = полный, 0 дней = пустой
 		bar := progressBar(float64(days)/7.0, 10)
 		text += fmt.Sprintf("⚠️ <code>%s</code> — %s (%d дн.) %s\n", email, t.Format("02.01.2006"), days, bar)
 	}
@@ -913,7 +899,7 @@ func showExpiring(chatID int64, msgID int) {
 
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, "⚠️ <b>Expiring Soon</b>\n\n"+text)
 	msg.ParseMode = "HTML"
-	msg.ReplyMarkup = &backKeyboard()
+	msg.ReplyMarkup = backKeyboard()
 	botAPI.Send(msg)
 }
 
@@ -950,7 +936,7 @@ func backupDB(chatID int64, msgID int, cfg *Config) {
 
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, "✅ <b>Бэкап БД отправлен</b>")
 	msg.ParseMode = "HTML"
-	msg.ReplyMarkup = &backKeyboard()
+	msg.ReplyMarkup = backKeyboard()
 	botAPI.Send(msg)
 }
 
@@ -975,7 +961,7 @@ func showIPList(chatID int64, msgID int) {
 
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, "📄 <b>IP List</b>\n\n"+text)
 	msg.ParseMode = "HTML"
-	msg.ReplyMarkup = &backKeyboard()
+	msg.ReplyMarkup = backKeyboard()
 	botAPI.Send(msg)
 }
 
@@ -983,13 +969,13 @@ func restartXray(chatID int64, msgID int, cfg *Config) {
 	cmd := exec.Command("systemctl", "restart", "x-ui")
 	if err := cmd.Run(); err != nil {
 		msg := tgbotapi.NewEditMessageText(chatID, msgID, "❌ Ошибка: "+err.Error())
-		msg.ReplyMarkup = &backKeyboard()
+		msg.ReplyMarkup = backKeyboard()
 		botAPI.Send(msg)
 		return
 	}
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, "✅ <b>Xray перезапущен</b>")
 	msg.ParseMode = "HTML"
-	msg.ReplyMarkup = &backKeyboard()
+	msg.ReplyMarkup = backKeyboard()
 	botAPI.Send(msg)
 }
 
@@ -998,7 +984,7 @@ func resetAllTraffic(chatID int64, msgID int) {
 	restartXraySilent()
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, "✅ <b>Весь трафик сброшен</b>\n♻️ Xray перезапущен")
 	msg.ParseMode = "HTML"
-	msg.ReplyMarkup = &backKeyboard()
+	msg.ReplyMarkup = backKeyboard()
 	botAPI.Send(msg)
 }
 
@@ -1014,7 +1000,7 @@ func showClientLinks(chatID int64, msgID int, email string, cfg *Config) {
 	}
 	if client.UUID == "" {
 		msg := tgbotapi.NewEditMessageText(chatID, msgID, "❌ UUID не найден")
-		msg.ReplyMarkup = &backKeyboard()
+		msg.ReplyMarkup = backKeyboard()
 		botAPI.Send(msg)
 		return
 	}
@@ -1041,7 +1027,7 @@ func showClientLinks(chatID int64, msgID int, email string, cfg *Config) {
 
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, text)
 	msg.ParseMode = "HTML"
-	msg.ReplyMarkup = &backKeyboard()
+	msg.ReplyMarkup = backKeyboard()
 	botAPI.Send(msg)
 }
 
@@ -1053,7 +1039,7 @@ func showClientQR(chatID int64, msgID int, email string, cfg *Config) {
 	}
 	if client.UUID == "" {
 		msg := tgbotapi.NewEditMessageText(chatID, msgID, "❌ UUID не найден")
-		msg.ReplyMarkup = &backKeyboard()
+		msg.ReplyMarkup = backKeyboard()
 		botAPI.Send(msg)
 		return
 	}
@@ -1075,6 +1061,6 @@ func showClientQR(chatID int64, msgID int, email string, cfg *Config) {
 	msg := tgbotapi.NewPhoto(chatID, tgbotapi.FileURL(qrURL))
 	msg.Caption = fmt.Sprintf("📱 QR код для <code>%s</code>", client.Email)
 	msg.ParseMode = "HTML"
-	msg.ReplyMarkup = &backKeyboard()
+	msg.ReplyMarkup = backKeyboard()
 	botAPI.Send(msg)
 }
