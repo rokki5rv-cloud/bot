@@ -231,10 +231,14 @@ func mainKeyboard() *tgbotapi.InlineKeyboardMarkup {
 		),
 		tgbotapi.NewInlineKeyboardRow(
 			tgbotapi.NewInlineKeyboardButtonData("🚦 Трафик", "traf"),
-			tgbotapi.NewInlineKeyboardButtonData("⚙️ Обслуживание", "serv"),
+			tgbotapi.NewInlineKeyboardButtonData("🌐 Outbounds", "outbounds"),
 		),
 		tgbotapi.NewInlineKeyboardRow(
 			tgbotapi.NewInlineKeyboardButtonData("🔍 Поиск", "search_email"),
+			tgbotapi.NewInlineKeyboardButtonData("🔌 Активные", "active"),
+		),
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("⚙️ Обслуживание", "serv"),
 		),
 		tgbotapi.NewInlineKeyboardRow(
 			tgbotapi.NewInlineKeyboardButtonData("🔄 Обновить", "upd"),
@@ -357,6 +361,12 @@ func handleCommand(m *tgbotapi.Message, cfg *Config) {
 		msg := tgbotapi.NewMessage(m.Chat.ID, text)
 		msg.ParseMode = "HTML"
 		botAPI.Send(msg)
+	case "outbounds":
+		showOutbounds(m.Chat.ID, 0)
+	case "active":
+		showActiveConnections(m.Chat.ID, 0)
+	case "nodes":
+		showNodeStats(m.Chat.ID, 0)
 	case "ping":
 		start := time.Now()
 		err := db.Ping()
@@ -533,6 +543,15 @@ func handleCallback(cb *tgbotapi.CallbackQuery, cfg *Config) {
 		answerCallback(cb, "")
 		showExpiring(chatID, msgID)
 
+	case data == "outbounds":
+		answerCallback(cb, "")
+		showOutbounds(chatID, msgID)
+	case data == "active":
+		answerCallback(cb, "")
+		showActiveConnections(chatID, msgID)
+	case data == "nodes":
+		answerCallback(cb, "")
+		showNodeStats(chatID, msgID)
 	case data == "backup":
 		answerCallback(cb, "")
 		backupDB(chatID, msgID, cfg)
@@ -943,6 +962,7 @@ func showMaintenanceMenu(chatID int64, msgID int) {
 	kb := tgbotapi.NewInlineKeyboardMarkup(
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("💾 Бэкап БД", "backup")),
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("📄 IP логи", "banlog")),
+		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("🗺️ Статистика узлов", "nodes")),
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("♻️ Перезапустить Xray", "xray_restart")),
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("🔄 Сбросить весь трафик", "traffic_reset")),
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("◀️ Назад", "back")),
@@ -1024,6 +1044,125 @@ func resetAllTraffic(chatID int64, msgID int) {
 // ═══════════════════════════════════════
 //  LINKS & QR
 // ═══════════════════════════════════════
+
+
+// ═══════════════════════════════════════
+//  OUTBOUND CONNECTIONS (v2.4.0)
+// ═══════════════════════════════════════
+
+func showOutbounds(chatID int64, msgID int) {
+	rows, err := db.Query(`
+		SELECT outbound_tag, COALESCE(SUM(up),0) as total_up, COALESCE(SUM(down),0) as total_down
+		FROM outbound_traffics
+		GROUP BY outbound_tag
+		ORDER BY total_up + total_down DESC
+	`)
+	if err != nil {
+		botAPI.Send(tgbotapi.NewMessage(chatID, "❌ Ошибка: "+err.Error()))
+		return
+	}
+	defer rows.Close()
+
+	var text string
+	var maxTotal int64
+	type row struct { tag string; up, down int64 }
+	var rowsData []row
+
+	for rows.Next() {
+		var r row
+		rows.Scan(&r.tag, &r.up, &r.down)
+		rowsData = append(rowsData, r)
+		total := r.up + r.down
+		if total > maxTotal { maxTotal = total }
+	}
+
+	if len(rowsData) == 0 {
+		text = "Нет данных по outbound'ам"
+	} else {
+		for i, r := range rowsData {
+			total := r.up + r.down
+			bar := ""
+			if maxTotal > 0 { bar = "  " + progressBar(float64(total)/float64(maxTotal), 10) }
+			flag := "🌐"
+			tag := strings.ToLower(r.tag)
+			if strings.Contains(tag, "nether") { flag = "🇳🇱" } else if strings.Contains(tag, "sweden") { flag = "🇸🇪" } else if strings.Contains(tag, "usa") { flag = "🇺🇸" } else if strings.Contains(tag, "german") { flag = "🇩🇪" }
+			text += fmt.Sprintf("%d. %s <code>%s</code>\n   ↑ %s  ↓ %s  (%s)%s\n\n",
+				i+1, flag, r.tag, FormatBytes(r.up), FormatBytes(r.down), FormatBytes(total), bar)
+		}
+	}
+
+	msg := tgbotapi.NewEditMessageText(chatID, msgID, "🌐 <b>Outbound Traffic</b>\n\n"+text)
+	msg.ParseMode = "HTML"
+	msg.ReplyMarkup = backKeyboard()
+	botAPI.Send(msg)
+}
+
+func showActiveConnections(chatID int64, msgID int) {
+	cmd := exec.Command("ss", "-tunp", "state", "established")
+	output, err := cmd.Output()
+	if err != nil {
+		botAPI.Send(tgbotapi.NewMessage(chatID, "❌ Ошибка ss: "+err.Error()))
+		return
+	}
+
+	lines := strings.Split(string(output), "\n")
+	var text string
+	count := 0
+
+	for _, line := range lines[1:] {
+		if line == "" || count >= 15 { break }
+		fields := strings.Fields(line)
+		if len(fields) < 5 { continue }
+		peerAddr := fields[4]
+		if strings.Contains(peerAddr, "127.0.0.1") || strings.Contains(peerAddr, "::1") { continue }
+		localAddr := fields[3]
+		process := ""
+		if len(fields) > 5 { process = fields[5] }
+		if len(process) > 30 { process = process[:30]+"..." }
+		text += fmt.Sprintf("🔌 <code>%s</code> → <code>%s</code>\n   %s\n\n", localAddr, peerAddr, process)
+		count++
+	}
+
+	if count == 0 { text = "Нет активных исходящих подключений" } else { text = fmt.Sprintf("🔌 <b>Active Connections</b> (%d)\n\n", count) + text }
+
+	msg := tgbotapi.NewEditMessageText(chatID, msgID, text)
+	msg.ParseMode = "HTML"
+	msg.ReplyMarkup = backKeyboard()
+	botAPI.Send(msg)
+}
+
+func showNodeStats(chatID int64, msgID int) {
+	rows, err := db.Query(`
+		SELECT COALESCE(n.remark,'unknown'), COUNT(DISTINCT nct.client_id),
+		       COALESCE(SUM(nct.up),0), COALESCE(SUM(nct.down),0)
+		FROM node_client_traffics nct
+		JOIN nodes n ON nct.node_id = n.id
+		GROUP BY n.id
+		ORDER BY COALESCE(SUM(nct.up),0) + COALESCE(SUM(nct.down),0) DESC
+	`)
+	if err != nil {
+		botAPI.Send(tgbotapi.NewMessage(chatID, "❌ Ошибка: "+err.Error()))
+		return
+	}
+	defer rows.Close()
+
+	var text string
+	for rows.Next() {
+		var remark string; var clients int; var up, down int64
+		rows.Scan(&remark, &clients, &up, &down)
+		flag := "🌐"
+		r := strings.ToLower(remark)
+		if strings.Contains(r, "nether") { flag = "🇳🇱" } else if strings.Contains(r, "sweden") { flag = "🇸🇪" } else if strings.Contains(r, "usa") { flag = "🇺🇸" } else if strings.Contains(r, "german") { flag = "🇩🇪" }
+		text += fmt.Sprintf("%s <b>%s</b>\n   👥 %d клиентов\n   ↑ %s  ↓ %s\n\n",
+			flag, remark, clients, FormatBytes(up), FormatBytes(down))
+	}
+
+	if text == "" { text = "Нет данных по узлам" }
+	msg := tgbotapi.NewEditMessageText(chatID, msgID, "🗺️ <b>Node Statistics</b>\n\n"+text)
+	msg.ParseMode = "HTML"
+	msg.ReplyMarkup = backKeyboard()
+	botAPI.Send(msg)
+}
 
 func showClientLinks(chatID int64, msgID int, email string, cfg *Config) {
 	client, err := getClientByEmail(email)
