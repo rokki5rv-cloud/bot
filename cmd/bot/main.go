@@ -30,6 +30,7 @@ type Config struct {
 		Host    string `yaml:"host"`
 		Version string `yaml:"panel_version"`
 	} `yaml:"server"`
+	ServerIPs map[string]string `yaml:"server_ips"`
 }
 
 type ClientInfo struct {
@@ -113,6 +114,73 @@ func formatUptime(secs int64) string {
 		return fmt.Sprintf("%dч %dм", h, m)
 	}
 	return fmt.Sprintf("%dм", m)
+}
+
+
+func pingHost(ip string) string {
+	if ip == "" {
+		return "⏱ n/a"
+	}
+	cmd := exec.Command("ping", "-c", "1", "-W", "2", ip)
+	out, err := cmd.Output()
+	if err != nil {
+		return "⏱ timeout"
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.Contains(line, "time=") {
+			parts := strings.Split(line, "time=")
+			if len(parts) > 1 {
+				timePart := strings.Split(parts[1], " ")[0]
+				return fmt.Sprintf("⏱ %s мс", timePart)
+			}
+		}
+	}
+	return "⏱ ?"
+}
+
+func saveServerIPs(cfg *Config) error {
+	path := os.Getenv("XUI_BOT_CONFIG")
+	if path == "" {
+		path = "config.yaml"
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var raw map[string]interface{}
+	if err := yaml.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	ips := make(map[string]interface{})
+	for k, v := range cfg.ServerIPs {
+		ips[k] = v
+	}
+	raw["server_ips"] = ips
+	newData, err := yaml.Marshal(raw)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, newData, 0644)
+}
+
+func isValidIPv4(ip string) bool {
+	parts := strings.Split(ip, ".")
+	if len(parts) != 4 {
+		return false
+	}
+	for _, p := range parts {
+		n := 0
+		for _, c := range p {
+			if c < '0' || c > '9' {
+				return false
+			}
+			n = n*10 + int(c-'0')
+		}
+		if n > 255 {
+			return false
+		}
+	}
+	return true
 }
 
 func progressBar(pct float64, width int) string {
@@ -239,6 +307,7 @@ func mainKeyboard() *tgbotapi.InlineKeyboardMarkup {
 		),
 		tgbotapi.NewInlineKeyboardRow(
 			tgbotapi.NewInlineKeyboardButtonData("⚙️ Обслуживание", "serv"),
+			tgbotapi.NewInlineKeyboardButtonData("⚙️ Настройки", "settings"),
 		),
 		tgbotapi.NewInlineKeyboardRow(
 			tgbotapi.NewInlineKeyboardButtonData("🔄 Обновить", "upd"),
@@ -362,7 +431,7 @@ func handleCommand(m *tgbotapi.Message, cfg *Config) {
 		msg.ParseMode = "HTML"
 		botAPI.Send(msg)
 	case "outbounds":
-		showOutbounds(m.Chat.ID, 0)
+		showOutbounds(m.Chat.ID, 0, cfg)
 	case "active":
 		showActiveConnections(m.Chat.ID, 0)
 	case "nodes":
@@ -415,6 +484,10 @@ func handleCallback(cb *tgbotapi.CallbackQuery, cfg *Config) {
 				showClientInfo(chatID, msgID, client, cfg)
 				return
 			}
+		}
+		if strings.HasPrefix(state, "awaiting_ip:") {
+			showSetIP(chatID, msgID, cfg)
+			return
 		}
 		showMain(chatID, cfg)
 
@@ -545,13 +618,27 @@ func handleCallback(cb *tgbotapi.CallbackQuery, cfg *Config) {
 
 	case data == "outbounds":
 		answerCallback(cb, "")
-		showOutbounds(chatID, msgID)
+		showOutbounds(chatID, msgID, cfg)
 	case data == "active":
 		answerCallback(cb, "")
 		showActiveConnections(chatID, msgID)
 	case data == "nodes":
 		answerCallback(cb, "")
 		showNodeStats(chatID, msgID)
+	case data == "settings":
+		answerCallback(cb, "")
+		showSettings(chatID, msgID, cfg)
+	case data == "setip":
+		answerCallback(cb, "")
+		showSetIP(chatID, msgID, cfg)
+	case strings.HasPrefix(data, "setip:"):
+		tag := strings.TrimPrefix(data, "setip:")
+		answerCallback(cb, "Введите IP")
+		userState[cb.From.ID] = "awaiting_ip:" + tag
+		msg := tgbotapi.NewMessage(chatID, fmt.Sprintf("🌐 Введите IP для <code>%s</code>:\n\nФормат: 123.45.67.89\n\nИли /cancel для отмены", tag))
+		msg.ParseMode = "HTML"
+		msg.ReplyMarkup = cancelKeyboard()
+		botAPI.Send(msg)
 	case data == "backup":
 		answerCallback(cb, "")
 		backupDB(chatID, msgID, cfg)
@@ -576,6 +663,39 @@ func handleTextInput(m *tgbotapi.Message, cfg *Config) {
 	if !ok {
 		return
 	}
+
+	// Обработка ввода IP сервера
+	if strings.HasPrefix(state, "awaiting_ip:") {
+		tag := strings.TrimPrefix(state, "awaiting_ip:")
+		input := strings.TrimSpace(m.Text)
+		
+		if input == "/cancel" || strings.ToLower(input) == "отмена" {
+			delete(userState, m.From.ID)
+			showSetIP(m.Chat.ID, 0, cfg)
+			return
+		}
+		
+		if !isValidIPv4(input) {
+			botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, "❌ Неверный формат IP. Введите: 123.45.67.89"))
+			return
+		}
+		
+		if cfg.ServerIPs == nil {
+			cfg.ServerIPs = make(map[string]string)
+		}
+		cfg.ServerIPs[tag] = input
+		
+		if err := saveServerIPs(cfg); err != nil {
+			botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, "❌ Ошибка сохранения: "+err.Error()))
+			return
+		}
+		
+		delete(userState, m.From.ID)
+		botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, fmt.Sprintf("✅ Сохранено: %s → %s", tag, input)))
+		showSetIP(m.Chat.ID, 0, cfg)
+		return
+	}
+
 
 	if state == "awaiting_search_email" {
 		email := strings.TrimSpace(m.Text)
@@ -1049,9 +1169,56 @@ func resetAllTraffic(chatID int64, msgID int) {
 //  OUTBOUND CONNECTIONS (v2.4.0)
 // ═══════════════════════════════════════
 
-func showOutbounds(chatID int64, msgID int) {
+
+func showSettings(chatID int64, msgID int, cfg *Config) {
+	text := "⚙️ <b>Настройки бота</b>"
+	msg := tgbotapi.NewEditMessageText(chatID, msgID, text)
+	msg.ParseMode = "HTML"
+	kb := tgbotapi.NewInlineKeyboardMarkup(
+		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("🌐 IP серверов", "setip")),
+		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("◀️ Назад", "back")),
+	)
+	msg.ReplyMarkup = &kb
+	botAPI.Send(msg)
+}
+
+func showSetIP(chatID int64, msgID int, cfg *Config) {
+	rows, err := db.Query("SELECT tag, COALESCE(remark, tag) FROM inbounds WHERE enable=1 ORDER BY tag")
+	if err != nil {
+		botAPI.Send(tgbotapi.NewMessage(chatID, "❌ Ошибка: "+err.Error()))
+		return
+	}
+	defer rows.Close()
+
+	var kbRows [][]tgbotapi.InlineKeyboardButton
+	for rows.Next() {
+		var tag, name string
+		rows.Scan(&tag, &name)
+		ip := cfg.ServerIPs[tag]
+		var label string
+		if ip != "" {
+			label = fmt.Sprintf("%s ✅ %s", name, ip)
+		} else {
+			label = fmt.Sprintf("%s ❌ не задан", name)
+		}
+		kbRows = append(kbRows, tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData(label, "setip:"+tag),
+		))
+	}
+	kbRows = append(kbRows, tgbotapi.NewInlineKeyboardRow(
+		tgbotapi.NewInlineKeyboardButtonData("◀️ Назад", "settings"),
+	))
+
+	text := "🌐 <b>IP серверов</b>\n\nНажмите на inbound чтобы задать/изменить IP:"
+	msg := tgbotapi.NewEditMessageText(chatID, msgID, text)
+	msg.ParseMode = "HTML"
+	msg.ReplyMarkup = &tgbotapi.InlineKeyboardMarkup{InlineKeyboard: kbRows}
+	botAPI.Send(msg)
+}
+
+func showOutbounds(chatID int64, msgID int, cfg *Config) {
 	rows, err := db.Query(`
-		SELECT COALESCE(i.remark, i.tag) as name,
+		SELECT i.tag, COALESCE(i.remark, i.tag) as name,
 		       COALESCE(SUM(ct.up),0) as total_up,
 		       COALESCE(SUM(ct.down),0) as total_down
 		FROM inbounds i
@@ -1068,12 +1235,12 @@ func showOutbounds(chatID int64, msgID int) {
 
 	var text string
 	var maxTotal int64
-	type row struct { tag string; up, down int64 }
+	type row struct { tag, name string; up, down int64 }
 	var rowsData []row
 
 	for rows.Next() {
 		var r row
-		rows.Scan(&r.tag, &r.up, &r.down)
+		rows.Scan(&r.tag, &r.name, &r.up, &r.down)
 		rowsData = append(rowsData, r)
 		total := r.up + r.down
 		if total > maxTotal { maxTotal = total }
@@ -1090,7 +1257,7 @@ func showOutbounds(chatID int64, msgID int) {
 			tag := strings.ToLower(r.tag)
 			if strings.Contains(tag, "nether") { flag = "🇳🇱" } else if strings.Contains(tag, "sweden") { flag = "🇸🇪" } else if strings.Contains(tag, "usa") { flag = "🇺🇸" } else if strings.Contains(tag, "german") { flag = "🇩🇪" }
 			text += fmt.Sprintf("%d. %s <code>%s</code>\n   ↑ %s  ↓ %s  (%s)%s\n\n",
-				i+1, flag, r.tag, FormatBytes(r.up), FormatBytes(r.down), FormatBytes(total), bar)
+				i+1, flag, r.name, FormatBytes(r.up), FormatBytes(r.down), FormatBytes(total), bar)
 		}
 	}
 
