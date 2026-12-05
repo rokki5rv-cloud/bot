@@ -1245,7 +1245,7 @@ func findServerIP(cfg *Config, tag, name string) string {
 
 func showOutbounds(chatID int64, msgID int, cfg *Config) {
 	rows, err := db.Query(`
-		SELECT i.tag, COALESCE(i.remark, i.tag) as name,
+		SELECT i.tag, COALESCE(NULLIF(i.remark,''), i.tag) as name,
 		       COALESCE(SUM(ct.up),0) as total_up,
 		       COALESCE(SUM(ct.down),0) as total_down
 		FROM inbounds i
@@ -1260,37 +1260,87 @@ func showOutbounds(chatID int64, msgID int, cfg *Config) {
 	}
 	defer rows.Close()
 
-	var text string
-	var maxTotal int64
-	type row struct { tag, name string; up, down int64 }
+	type row struct{ tag, name string; up, down int64 }
 	var rowsData []row
+	var maxTotal int64
 
 	for rows.Next() {
 		var r row
 		rows.Scan(&r.tag, &r.name, &r.up, &r.down)
 		rowsData = append(rowsData, r)
-		total := r.up + r.down
-		if total > maxTotal { maxTotal = total }
+		if t := r.up + r.down; t > maxTotal {
+			maxTotal = t
+		}
 	}
 
+	// Параллельный пинг
+	type pingResult struct{ tag, ip, ping string }
+	pings := make(map[string]pingResult)
+	if len(rowsData) > 0 {
+		done := make(chan pingResult, len(rowsData))
+		for _, r := range rowsData {
+			go func(tag, name string) {
+				ip := findServerIP(cfg, tag, name)
+				done <- pingResult{tag, ip, pingHost(ip)}
+			}(r.tag, r.name)
+		}
+		for range rowsData {
+			res := <-done
+			pings[res.tag] = res
+		}
+	}
+
+	var text string
 	if len(rowsData) == 0 {
 		text = "Нет данных по outbound'ам"
 	} else {
 		for i, r := range rowsData {
 			total := r.up + r.down
 			bar := ""
-			if maxTotal > 0 { bar = "  " + progressBar(float64(total)/float64(maxTotal), 10) }
+			if maxTotal > 0 {
+				bar = "  " + progressBar(float64(total)/float64(maxTotal), 10)
+			}
 			flag := "🌐"
-			tag := strings.ToLower(r.tag)
-			if strings.Contains(tag, "nether") { flag = "🇳🇱" } else if strings.Contains(tag, "sweden") { flag = "🇸🇪" } else if strings.Contains(tag, "usa") { flag = "🇺🇸" } else if strings.Contains(tag, "german") { flag = "🇩🇪" }
-			text += fmt.Sprintf("%d. %s <code>%s</code>\n   ↑ %s  ↓ %s  (%s)%s\n\n",
-				i+1, flag, r.name, FormatBytes(r.up), FormatBytes(r.down), FormatBytes(total), bar)
+			tl, nl := strings.ToLower(r.tag), strings.ToLower(r.name)
+			switch {
+			case strings.Contains(tl, "nether") || strings.Contains(nl, "nether") || strings.Contains(r.name, "🇳🇱"):
+				flag = "🇳🇱"
+			case strings.Contains(tl, "sweden") || strings.Contains(nl, "sweden") || strings.Contains(r.name, "🇸🇪"):
+				flag = "🇸🇪"
+			case strings.Contains(tl, "usa") || strings.Contains(nl, "usa") || strings.Contains(r.name, "🇺🇸"):
+				flag = "🇺🇸"
+			case strings.Contains(tl, "german") || strings.Contains(nl, "german") || strings.Contains(r.name, "🇩🇪"):
+				flag = "🇩🇪"
+			case strings.Contains(tl, "russia") || strings.Contains(nl, "russia") || strings.Contains(r.name, "🇷🇺"):
+				flag = "🇷🇺"
+			}
+			pr := pings[r.tag]
+			if pr.ip == "" {
+				text += fmt.Sprintf("%d. %s <code>%s</code>  ⚠️ IP не задан\n   ↑ %s  ↓ %s  (%s)%s\n\n",
+					i+1, flag, r.name, FormatBytes(r.up), FormatBytes(r.down), FormatBytes(total), bar)
+			} else {
+				text += fmt.Sprintf("%d. %s <code>%s</code>  %s\n   IP: %s\n   ↑ %s  ↓ %s  (%s)%s\n\n",
+					i+1, flag, r.name, pr.ping, pr.ip, FormatBytes(r.up), FormatBytes(r.down), FormatBytes(total), bar)
+			}
 		}
 	}
 
+	// Кнопки ввода IP
+	var kbRows [][]tgbotapi.InlineKeyboardButton
+	for _, r := range rowsData {
+		if findServerIP(cfg, r.tag, r.name) == "" {
+			kbRows = append(kbRows, tgbotapi.NewInlineKeyboardRow(
+				tgbotapi.NewInlineKeyboardButtonData(fmt.Sprintf("🌐 Ввести IP: %s", r.name), "setip:"+r.tag),
+			))
+		}
+	}
+	kbRows = append(kbRows, tgbotapi.NewInlineKeyboardRow(
+		tgbotapi.NewInlineKeyboardButtonData("◀️ Назад", "back"),
+	))
+
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, "🌐 <b>Outbound Traffic</b>\n\n"+text)
 	msg.ParseMode = "HTML"
-	msg.ReplyMarkup = backKeyboard()
+	msg.ReplyMarkup = &tgbotapi.InlineKeyboardMarkup{InlineKeyboard: kbRows}
 	botAPI.Send(msg)
 }
 
