@@ -1,102 +1,55 @@
 #!/bin/bash
-set -e
+set -euo pipefail
 
 # ═══════════════════════════════════════════
-#  VERBOSE MODE — вывод каждого шага с временем
+#  xui-bot installer — единая точка входа
+#  Установка, обновление, настройка
 # ═══════════════════════════════════════════
-log() {
-    echo -e "$(date '+%H:%M:%S') $1"
-}
-
-log_ok()   { log "${GREEN}✅ $1${NC}"; }
-log_err()  { log "${RED}❌ $1${NC}"; }
-log_info() { log "${BLUE}ℹ️  $1${NC}"; }
-log_warn() { log "${YELLOW}⚠️  $1${NC}"; }
-
-# ═══════════════════════════════════════════
-#  PIPE-DETECT: если запущен через curl | bash
-#  — скачать себя и перезапустить
-# ═══════════════════════════════════════════
-if [ -z "$XUI_RELAUNCHED" ] && [ ! -t 0 ]; then
-    log_info "Обнаружен pipe-режим (curl | bash)"
-    TMP="/tmp/xui-bot-install-$$"
-    log_info "Скачиваю скрипт в $TMP..."
-    curl -sSL --connect-timeout 10 --max-time 30 \
-        "https://raw.githubusercontent.com/rokki5rv-cloud/bot/main/scripts/install.sh" \
-        -o "$TMP" || { log_err "Не удалось скачать скрипт"; exit 1; }
-    chmod +x "$TMP"
-    log_ok "Скрипт скачан ($(wc -c < "$TMP") байт)"
-    log_info "Перезапускаю через терминал..."
-    export XUI_RELAUNCHED=1
-    if [ -e /dev/tty ]; then
-        exec bash "$TMP" < /dev/tty
-    else
-        log_err "Нет /dev/tty — интерактив невозможен. Запустите: bash install.sh"
-        exit 1
-    fi
-fi
-
-RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
-BLUE='\033[0;34m'; CYAN='\033[0;36m'; BOLD='\033[1m'; NC='\033[0m'
 
 REPO="rokki5rv-cloud/bot"
+BIN_NAME="xui-bot"
 INSTALL_DIR="/opt/xui-bot"
 CONFIG_DIR="/etc/xui-bot"
-SERVICE="xui-bot"
+SERVICE_FILE="/etc/systemd/system/xui-bot.service"
+DB_PATH="/etc/x-ui/x-ui.db"
 
-show_menu() {
-    echo ""
-    echo -e "${CYAN}${BOLD}╔══════════════════════════════════════════════╗${NC}"
-    echo -e "${CYAN}${BOLD}║        xui-bot installer  v2.3.0             ║${NC}"
-    echo -e "${CYAN}${BOLD}╚══════════════════════════════════════════════╝${NC}"
-    echo ""
-    echo -e "${YELLOW}Выберите действие:${NC}"
-    echo "  1) Установить бота"
-    echo "  2) Обновить бота"
-    echo "  3) Удалить бота"
-    echo "  4) Настроить (токен/ID)"
-    echo "  5) Выйти"
-    echo ""
-    read -rp "Ваш выбор [1-5]: " choice
+# Цвета
+RED='\033[0;31m'; GREEN='\033[0;32m'; BLUE='\033[0;34m'; NC='\033[0m'
+
+log_ok()   { echo -e "$(date '+%H:%M:%S') ${GREEN}✅ $1${NC}"; }
+log_err()  { echo -e "$(date '+%H:%M:%S') ${RED}❌ $1${NC}"; }
+log_info() { echo -e "$(date '+%H:%M:%S') ${BLUE}ℹ️  $1${NC}"; }
+
+# Автоопределение архитектуры
+detect_arch() {
+    case "$(uname -m)" in
+        x86_64|amd64) echo "amd64" ;;
+        aarch64|arm64) echo "arm64" ;;
+        *) log_err "Неподдерживаемая архитектура: $(uname -m)"; exit 1 ;;
+    esac
 }
 
-install_bot() {
-    echo ""
-    log_info "📥 Установка xui-bot..."
-    log_info "Время начала: $(date '+%H:%M:%S')"
+# Получить версию из GitHub API
+get_latest_version() {
+    local v
+    v=$(curl -sf "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null \
+        | grep '"tag_name"' | sed -E 's/.*"v?([^"]+)".*/\1/')
+    echo "${v:-unknown}"
+}
 
-    [ "$EUID" -ne 0 ] && { log_err "Запустите от root"; return; }
+# Скачать бинарник
+download_binary() {
+    local arch="$1"
+    local url="https://github.com/${REPO}/releases/latest/download/${BIN_NAME}-linux-${arch}"
+    log_info "Скачиваю ${url}..."
+    curl -fSL -o "${INSTALL_DIR}/${BIN_NAME}" "$url"
+    chmod +x "${INSTALL_DIR}/${BIN_NAME}"
+    log_ok "Бинарник скачан"
+}
 
-    # Архитектура
-    ARCH=$(uname -m)
-    [ "$ARCH" = "x86_64" ] && GOARCH="amd64" || GOARCH="arm64"
-    log_info "📦 Архитектура: $GOARCH"
-
-    # Папки
-    log_info "📁 Создаю папки..."
-    mkdir -p "$INSTALL_DIR" "$CONFIG_DIR"
-    log_ok "Папки созданы"
-
-    # URL релиза
-    log_info "🔍 Получаю URL последнего релиза..."
-    LATEST_URL=$(curl -s --connect-timeout 10 --max-time 30 \
-        "https://api.github.com/repos/$REPO/releases/latest" \
-        | grep "browser_download_url.*linux-$GOARCH\"" \
-        | cut -d '"' -f 4)
-
-    [ -z "$LATEST_URL" ] && { log_err "Релиз не найден"; return; }
-    log_ok "URL: $LATEST_URL"
-
-    # Скачивание
-    log_info "📥 Скачиваю бинарник..."
-    curl -L --connect-timeout 10 --max-time 120 --progress-bar \
-        "$LATEST_URL" -o "$INSTALL_DIR/$SERVICE" || { log_err "Ошибка скачивания"; return; }
-    chmod +x "$INSTALL_DIR/$SERVICE"
-    log_ok "Бинарник: $(du -h "$INSTALL_DIR/$SERVICE" | cut -f1)"
-
-    # Systemd
-    log_info "⚙️  Создаю systemd-сервис..."
-    cat > /etc/systemd/system/$SERVICE.service << SVCEOF
+# Создать systemd сервис
+create_service() {
+    cat > "$SERVICE_FILE" << EOF
 [Unit]
 Description=xui Telegram Bot
 After=network.target
@@ -104,178 +57,138 @@ After=network.target
 [Service]
 Type=simple
 User=root
-WorkingDirectory=$INSTALL_DIR
-ExecStart=$INSTALL_DIR/$SERVICE
+WorkingDirectory=${INSTALL_DIR}
+ExecStart=${INSTALL_DIR}/${BIN_NAME}
 Restart=always
 RestartSec=10
+Environment=XUI_BOT_CONFIG=${CONFIG_DIR}/config.yaml
 
 [Install]
 WantedBy=multi-user.target
-SVCEOF
-
-    ln -sf "$CONFIG_DIR/config.yaml" "$INSTALL_DIR/config.yaml"
+EOF
     systemctl daemon-reload
-    systemctl enable $SERVICE
-    log_ok "Systemd-сервис создан и включён"
-
-    log_ok "✅ Установка завершена ($(date '+%H:%M:%S'))"
+    log_ok "Systemd сервис создан"
 }
 
-update_bot() {
+# Меню
+show_menu() {
+    local ver
+    ver=$(get_latest_version)
     echo ""
-    log_info "🔄 Обновление xui-bot..."
-    log_info "Время начала: $(date '+%H:%M:%S')"
-
-    [ ! -d "$INSTALL_DIR" ] && { log_err "Сначала установите (опция 1)"; return; }
-
-    log_info "⏹  Останавливаю сервис..."
-    systemctl stop $SERVICE 2>/dev/null
-    log_ok "Сервис остановлен"
-
-    ARCH=$(uname -m)
-    [ "$ARCH" = "x86_64" ] && GOARCH="amd64" || GOARCH="arm64"
-
-    LATEST_URL=$(curl -s --connect-timeout 10 --max-time 30 \
-        "https://api.github.com/repos/$REPO/releases/latest" \
-        | grep "browser_download_url.*linux-$GOARCH\"" \
-        | cut -d '"' -f 4)
-
-    [ -z "$LATEST_URL" ] && { log_err "Релиз не найден"; return; }
-
-    log_info "📥 Скачиваю новую версию..."
-    curl -L --connect-timeout 10 --max-time 120 --progress-bar \
-        "$LATEST_URL" -o "$INSTALL_DIR/$SERVICE" || { log_err "Ошибка скачивания"; return; }
-    chmod +x "$INSTALL_DIR/$SERVICE"
-    log_ok "Бинарник обновлён"
-
-    log_info "▶️  Запускаю сервис..."
-    systemctl start $SERVICE
-    log_ok "✅ Обновление завершено ($(date '+%H:%M:%S'))"
+    echo "╔══════════════════════════════════════╗"
+    echo "║     xui-bot installer  v${ver}      ║"
+    echo "╚══════════════════════════════════════╝"
+    echo ""
+    echo "Выберите действие:"
+    echo "  1) Установить бота"
+    echo "  2) Обновить бота"
+    echo "  3) Удалить бота"
+    echo "  4) Настроить (токен/ID)"
+    echo "  5) Выйти"
+    echo ""
 }
 
-uninstall_bot() {
-    echo ""
-    log_info "🗑️  Удаление xui-bot..."
-    read -rp "Вы уверены? [y/N]: " confirm
-
-    if [[ "$confirm" =~ ^[Yy]$ ]]; then
-        systemctl stop $SERVICE 2>/dev/null
-        systemctl disable $SERVICE 2>/dev/null
-        rm -f /etc/systemd/system/$SERVICE.service
-        rm -rf "$INSTALL_DIR"
-        rm -rf "$CONFIG_DIR"
-        systemctl daemon-reload
-        log_ok "✅ Удалено"
-    else
-        log_info "Отмена"
-    fi
-}
-
-configure_bot() {
-    echo ""
-    log_info "⚙️  Настройка xui-bot..."
-
-    if [ ! -d "$INSTALL_DIR" ]; then
-        log_err "Сначала установите бота (опция 1)"
-        return
-    fi
-
-    echo ""
-    log_info "📱 Шаг 1: Bot token"
-    echo "   Откройте @BotFather -> /newbot или /token"
-    echo ""
-    read -rp "   Вставьте токен: " BOT_TOKEN
-    BOT_TOKEN=$(echo "$BOT_TOKEN" | tr -d '[:space:]')
-
-    if [ -z "$BOT_TOKEN" ]; then
-        log_err "Токен не может быть пустым"
-        return
-    fi
-    log_ok "Токен принят"
-
-    echo ""
-    log_info "👤 Шаг 2: Admin Telegram ID"
-    echo "   Откройте @userinfobot -> /start"
-    echo ""
-    read -rp "   Ваш ID: " ADMIN_ID
-    ADMIN_ID=$(echo "$ADMIN_ID" | tr -d '[:space:]')
-
-    if [ -z "$ADMIN_ID" ]; then
-        log_err "ID не может быть пустым"
-        return
-    fi
-    log_ok "ID принят: $ADMIN_ID"
-
-    echo ""
-    read -rp "   Хост панели [Enter для авто]: " PANEL_HOST
-    [ -z "$PANEL_HOST" ] && PANEL_HOST=$(hostname -f 2>/dev/null || echo "localhost")
-    log_info "Хост: $PANEL_HOST"
-
-    cat > "$CONFIG_DIR/config.yaml" << CFGEOF
-bot_token: "$BOT_TOKEN"
-
-admin_ids:
-  - $ADMIN_ID
-
+# Установка
+do_install() {
+    log_info "🚀 Установка xui-bot..."
+    
+    mkdir -p "$INSTALL_DIR" "$CONFIG_DIR"
+    
+    local arch
+    arch=$(detect_arch)
+    download_binary "$arch"
+    create_service
+    
+    # Создать дефолтный config если нет
+    if [ ! -f "${CONFIG_DIR}/config.yaml" ]; then
+        cat > "${CONFIG_DIR}/config.yaml" << EOF
+bot_token: ""
+admin_ids: []
 database:
-  type: "sqlite"
+  type: sqlite
   sqlite:
-    path: "/etc/x-ui/x-ui.db"
-
+    path: ${DB_PATH}
 xray:
-  restart_command: "systemctl restart x-ui"
-
+  restart_command: systemctl restart x-ui
 server:
-  host: "$PANEL_HOST"
-  panel_version: "3.12.0"
-CFGEOF
-
-    chmod 600 "$CONFIG_DIR/config.yaml"
-    log_ok "✅ Конфиг сохранён: $CONFIG_DIR/config.yaml"
-
-    echo ""
-    read -rp "Запустить бота сейчас? [Y/n]: " start_now
-    if [[ ! "$start_now" =~ ^[Nn]$ ]]; then
-        systemctl restart $SERVICE
-        sleep 2
-        if systemctl is-active --quiet $SERVICE; then
-            log_ok "✅ Бот запущен и работает"
-        else
-            log_err "❌ Бот не запустился. Проверьте: journalctl -u $SERVICE -n 20"
-        fi
+  host: ""
+  panel_version: v3.12.0
+server_ips: {}
+language: ru
+EOF
+        log_ok "Создан ${CONFIG_DIR}/config.yaml — отредактируйте через пункт 4"
     fi
+    
+    systemctl enable xui-bot
+    systemctl start xui-bot
+    log_ok "✅ Установка завершена. Настройте токен через пункт 4"
 }
 
-# ═══════════════════════════════════════════
-#  ГЛАВНЫЙ ЦИКЛ
-# ═══════════════════════════════════════════
+# Обновление
+do_update() {
+    log_info "🔄 Обновление xui-bot..."
+    
+    local arch
+    arch=$(detect_arch)
+    
+    systemctl stop xui-bot 2>/dev/null || true
+    download_binary "$arch"
+    systemctl start xui-bot
+    
+    log_ok "✅ Обновление завершено"
+}
 
-NEED_CONFIG=0
-if [ ! -f "$CONFIG_DIR/config.yaml" ] && [ -d "$INSTALL_DIR" ]; then
-    NEED_CONFIG=1
+# Удаление
+do_uninstall() {
+    log_info "🗑 Удаление xui-bot..."
+    systemctl stop xui-bot 2>/dev/null || true
+    systemctl disable xui-bot 2>/dev/null || true
+    rm -f "$SERVICE_FILE"
+    rm -rf "$INSTALL_DIR"
+    systemctl daemon-reload
+    log_ok "✅ Удалено (config.yaml сохранён в ${CONFIG_DIR})"
+}
+
+# Настройка
+do_configure() {
+    log_info "⚙️  Настройка..."
+    
+    local cfg="${CONFIG_DIR}/config.yaml"
+    if [ ! -f "$cfg" ]; then
+        log_err "config.yaml не найден. Сначала установите бота (пункт 1)"
+        return
+    fi
+    
+    read -p "Bot token: " token
+    read -p "Admin ID (через запятую): " admins
+    
+    sed -i "s|bot_token:.*|bot_token: \"${token}\"|" "$cfg"
+    sed -i "s|admin_ids:.*|admin_ids: [${admins}]|" "$cfg"
+    
+    systemctl restart xui-bot
+    log_ok "✅ Настройка применена"
+}
+
+# MAIN
+if [ ! -t 0 ]; then
+    log_info "Обнаружен pipe-режим (curl | bash)"
+    SCRIPT_PATH="/tmp/xui-bot-install-$$.sh"
+    curl -fsSL "https://raw.githubusercontent.com/${REPO}/main/scripts/install.sh" -o "$SCRIPT_PATH"
+    chmod +x "$SCRIPT_PATH"
+    exec "$SCRIPT_PATH" "$@"
 fi
 
 while true; do
-    if [ "$NEED_CONFIG" -eq 1 ]; then
-        echo ""
-        log_warn "⚠️  Бот установлен, но конфиг не найден"
-        log_info "⚙️  Переходим к настройке..."
-        configure_bot
-        NEED_CONFIG=0
-        continue
-    fi
-
     show_menu
-
-    case $choice in
-        1) install_bot; NEED_CONFIG=1 ;;
-        2) update_bot ;;
-        3) uninstall_bot ;;
-        4) configure_bot ;;
+    read -p "Ваш выбор [1-5]: " choice
+    case "$choice" in
+        1) do_install ;;
+        2) do_update ;;
+        3) do_uninstall ;;
+        4) do_configure ;;
         5) log_ok "До свидания!"; exit 0 ;;
         *) log_err "Неверный выбор" ;;
     esac
-
     echo ""
-    read -rp "Нажмите Enter для продолжения..."
+    read -p "Нажмите Enter для продолжения..."
 done
