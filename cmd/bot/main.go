@@ -1216,6 +1216,33 @@ func showSetIP(chatID int64, msgID int, cfg *Config) {
 	botAPI.Send(msg)
 }
 
+func findServerIP(cfg *Config, tag, name string) string {
+	// Ищем IP по tag (in-54244-tcp)
+	if ip, ok := cfg.ServerIPs[tag]; ok && ip != "" {
+		return ip
+	}
+	// Ищем по name/remark (🇳🇱1, Netherlands1)
+	if ip, ok := cfg.ServerIPs[name]; ok && ip != "" {
+		return ip
+	}
+	// Ищем по lowercase
+	tagLow := strings.ToLower(tag)
+	nameLow := strings.ToLower(name)
+	for k, ip := range cfg.ServerIPs {
+		kLow := strings.ToLower(k)
+		if kLow == tagLow || kLow == nameLow {
+			return ip
+		}
+		if strings.Contains(kLow, tagLow) || strings.Contains(tagLow, kLow) {
+			return ip
+		}
+		if strings.Contains(kLow, nameLow) || strings.Contains(nameLow, kLow) {
+			return ip
+		}
+	}
+	return ""
+}
+
 func showOutbounds(chatID int64, msgID int, cfg *Config) {
 	rows, err := db.Query(`
 		SELECT i.tag, COALESCE(i.remark, i.tag) as name,
