@@ -1267,6 +1267,11 @@ func showOutbounds(chatID int64, msgID int, cfg *Config) {
 	for rows.Next() {
 		var r row
 		rows.Scan(&r.tag, &r.name, &r.up, &r.down)
+		// Пропускаем локальные inbound'ы (telergam и т.п.)
+		tagLow := strings.ToLower(r.tag)
+		if strings.Contains(tagLow, "telergam") || strings.Contains(tagLow, "telegram") {
+			continue
+		}
 		rowsData = append(rowsData, r)
 		if t := r.up + r.down; t > maxTotal {
 			maxTotal = t
