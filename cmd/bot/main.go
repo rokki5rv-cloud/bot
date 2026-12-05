@@ -1052,9 +1052,9 @@ func resetAllTraffic(chatID int64, msgID int) {
 
 func showOutbounds(chatID int64, msgID int) {
 	rows, err := db.Query(`
-		SELECT outbound_tag, COALESCE(SUM(up),0) as total_up, COALESCE(SUM(down),0) as total_down
+		SELECT tag, COALESCE(SUM(up),0) as total_up, COALESCE(SUM(down),0) as total_down
 		FROM outbound_traffics
-		GROUP BY outbound_tag
+		GROUP BY tag
 		ORDER BY total_up + total_down DESC
 	`)
 	if err != nil {
@@ -1133,7 +1133,7 @@ func showActiveConnections(chatID int64, msgID int) {
 
 func showNodeStats(chatID int64, msgID int) {
 	rows, err := db.Query(`
-		SELECT COALESCE(n.remark,'unknown'), COUNT(DISTINCT nct.client_id),
+		SELECT COALESCE(n.remark,'unknown'), COUNT(DISTINCT nct.email),
 		       COALESCE(SUM(nct.up),0), COALESCE(SUM(nct.down),0)
 		FROM node_client_traffics nct
 		JOIN nodes n ON nct.node_id = n.id
