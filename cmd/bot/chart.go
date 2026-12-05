@@ -64,9 +64,7 @@ func buildTrafficChart(data map[string][]trafficPoint, days int) ([]byte, error)
 		Width:  1200,
 		Height: 600,
 		XAxis: chart.XAxis{
-			Name:      "Date",
-			NameStyle: chart.StyleShow(),
-			Style:     chart.StyleShow(),
+			Name: "Date",
 			ValueFormatter: func(v interface{}) string {
 				if t, ok := v.(time.Time); ok {
 					return t.Format("02.01")
@@ -79,8 +77,7 @@ func buildTrafficChart(data map[string][]trafficPoint, days int) ([]byte, error)
 			},
 		},
 		YAxis: chart.YAxis{
-			Name:  "GB",
-			Style: chart.StyleShow(),
+			Name: "GB",
 			ValueFormatter: func(v interface{}) string {
 				if f, ok := v.(float64); ok {
 					return fmt.Sprintf("%.0f", f)
@@ -114,7 +111,6 @@ func buildTrafficChart(data map[string][]trafficPoint, days int) ([]byte, error)
 			XValues: xVals,
 			YValues: yVals,
 			Style: chart.Style{
-				Show:        true,
 				StrokeColor: colors[idx%len(colors)],
 				StrokeWidth: 2,
 			},
