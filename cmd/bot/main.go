@@ -1487,4 +1487,3 @@ func showClientQR(chatID int64, msgID int, email string, cfg *Config) {
 	msg.ReplyMarkup = backKeyboard()
 	botAPI.Send(msg)
 }
-// v2.6.5 - fixed workflow
