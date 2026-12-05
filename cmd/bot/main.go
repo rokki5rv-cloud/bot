@@ -1183,7 +1183,7 @@ func showSettings(chatID int64, msgID int, cfg *Config) {
 }
 
 func showSetIP(chatID int64, msgID int, cfg *Config) {
-	rows, err := db.Query("SELECT tag, COALESCE(remark, tag) FROM inbounds WHERE enable=1 ORDER BY tag")
+	rows, err := db.Query("SELECT tag, COALESCE(NULLIF(remark,''), tag) FROM inbounds WHERE enable=1 ORDER BY tag")
 	if err != nil {
 		botAPI.Send(tgbotapi.NewMessage(chatID, "❌ Ошибка: "+err.Error()))
 		return
@@ -1194,7 +1194,7 @@ func showSetIP(chatID int64, msgID int, cfg *Config) {
 	for rows.Next() {
 		var tag, name string
 		rows.Scan(&tag, &name)
-		ip := cfg.ServerIPs[tag]
+		ip := findServerIP(cfg, tag, name)
 		var label string
 		if ip != "" {
 			label = fmt.Sprintf("%s ✅ %s", name, ip)
