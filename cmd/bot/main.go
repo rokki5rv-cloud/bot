@@ -372,6 +372,8 @@ func main() {
 
 	u := tgbotapi.NewUpdate(0)
 	u.Timeout = 60
+	// Start ping monitor (every 3h, alerts after 3 failures)
+	startPingMonitor(cfg)
 	updates := botAPI.GetUpdatesChan(u)
 
 	for update := range updates {
