@@ -659,14 +659,13 @@ func getClientByEmail(email string) (*ClientInfo, error) {
 		SELECT c.email, COALESCE(c.uuid,''), c.enable, c.expiry_time, c.total_gb,
 		       COALESCE(ct.up,0), COALESCE(ct.down,0),
 		       COALESCE(ct.last_online,0),
-		       COALESCE(GROUP_CONCAT(COALESCE(NULLIF(i.remark,''), i.tag), ', '), ''),
+		       COALESCE(i.remark, i.tag, ''),
 		       COALESCE(c.limit_ip, 0)
 		FROM clients c
 		LEFT JOIN client_traffics ct ON ct.email = c.email
-		LEFT JOIN client_inbounds ci ON ci.client_id = c.id
-		LEFT JOIN inbounds i ON i.id = ci.inbound_id
+		LEFT JOIN inbounds i ON i.id = ct.inbound_id
 		WHERE LOWER(c.email) = LOWER(?)
-		GROUP BY c.email
+		LIMIT 1
 	`, email).Scan(&c.Email, &c.UUID, &c.Enable, &c.ExpiryTime, &c.TotalGB, &c.Up, &c.Down, &c.LastOnline, &c.Inbound, &c.LimitIP)
 	if err != nil {
 		return nil, err
@@ -1052,9 +1051,13 @@ func resetAllTraffic(chatID int64, msgID int) {
 
 func showOutbounds(chatID int64, msgID int) {
 	rows, err := db.Query(`
-		SELECT tag, COALESCE(SUM(up),0) as total_up, COALESCE(SUM(down),0) as total_down
-		FROM outbound_traffics
-		GROUP BY tag
+		SELECT COALESCE(i.remark, i.tag) as name,
+		       COALESCE(SUM(ct.up),0) as total_up,
+		       COALESCE(SUM(ct.down),0) as total_down
+		FROM inbounds i
+		LEFT JOIN client_traffics ct ON ct.inbound_id = i.id
+		WHERE i.enable = 1
+		GROUP BY i.id
 		ORDER BY total_up + total_down DESC
 	`)
 	if err != nil {
@@ -1132,33 +1135,17 @@ func showActiveConnections(chatID int64, msgID int) {
 }
 
 func showNodeStats(chatID int64, msgID int) {
-	rows, err := db.Query(`
-		SELECT COALESCE(n.remark,'unknown'), COUNT(DISTINCT nct.email),
-		       COALESCE(SUM(nct.up),0), COALESCE(SUM(nct.down),0)
-		FROM node_client_traffics nct
-		JOIN nodes n ON nct.node_id = n.id
-		GROUP BY n.id
-		ORDER BY COALESCE(SUM(nct.up),0) + COALESCE(SUM(nct.down),0) DESC
-	`)
-	if err != nil {
-		botAPI.Send(tgbotapi.NewMessage(chatID, "❌ Ошибка: "+err.Error()))
-		return
+	var count int
+	db.QueryRow("SELECT COUNT(*) FROM nodes WHERE enable=1").Scan(&count)
+	
+	text := "🗺️ <b>Node Statistics</b>\n\n"
+	if count == 0 {
+		text += "Узлы не подключены\n\nИспользуйте панель 3x-ui для добавления удалённых узлов."
+	} else {
+		text += fmt.Sprintf("Подключено узлов: %d", count)
 	}
-	defer rows.Close()
-
-	var text string
-	for rows.Next() {
-		var remark string; var clients int; var up, down int64
-		rows.Scan(&remark, &clients, &up, &down)
-		flag := "🌐"
-		r := strings.ToLower(remark)
-		if strings.Contains(r, "nether") { flag = "🇳🇱" } else if strings.Contains(r, "sweden") { flag = "🇸🇪" } else if strings.Contains(r, "usa") { flag = "🇺🇸" } else if strings.Contains(r, "german") { flag = "🇩🇪" }
-		text += fmt.Sprintf("%s <b>%s</b>\n   👥 %d клиентов\n   ↑ %s  ↓ %s\n\n",
-			flag, remark, clients, FormatBytes(up), FormatBytes(down))
-	}
-
-	if text == "" { text = "Нет данных по узлам" }
-	msg := tgbotapi.NewEditMessageText(chatID, msgID, "🗺️ <b>Node Statistics</b>\n\n"+text)
+	
+	msg := tgbotapi.NewEditMessageText(chatID, msgID, text)
 	msg.ParseMode = "HTML"
 	msg.ReplyMarkup = backKeyboard()
 	botAPI.Send(msg)
