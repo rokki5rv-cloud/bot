@@ -310,6 +310,9 @@ func mainKeyboard() *tgbotapi.InlineKeyboardMarkup {
 			tgbotapi.NewInlineKeyboardButtonData("⚙️ Настройки", "settings"),
 		),
 		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("📊 График трафика", "chart"),
+		),
+		tgbotapi.NewInlineKeyboardRow(
 			tgbotapi.NewInlineKeyboardButtonData("🔄 Обновить", "upd"),
 		),
 	)
@@ -627,6 +630,26 @@ func handleCallback(cb *tgbotapi.CallbackQuery, cfg *Config) {
 	case data == "nodes":
 		answerCallback(cb, "")
 		showNodeStats(chatID, msgID)
+	case data == "chart":
+		answerCallback(cb, "Генерирую график...")
+		go func() {
+			data, err := getTrafficData(db, 30)
+			if err != nil {
+				botAPI.Send(tgbotapi.NewMessage(chatID, "❌ Ошибка: "+err.Error()))
+				return
+			}
+			img, err := buildTrafficChart(data, 30)
+			if err != nil {
+				botAPI.Send(tgbotapi.NewMessage(chatID, "❌ "+err.Error()))
+				return
+			}
+			photo := tgbotapi.NewPhoto(chatID, tgbotapi.FileBytes{
+				Name:  "traffic.png",
+				Bytes: img,
+			})
+			photo.Caption = "📊 Трафик за последние 30 дней"
+			botAPI.Send(photo)
+		}()
 	case data == "settings":
 		answerCallback(cb, "")
 		showSettings(chatID, msgID, cfg)
