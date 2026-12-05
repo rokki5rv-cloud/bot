@@ -5,6 +5,9 @@ on:
     tags:
       - 'v*'
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -18,7 +21,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.21'
+          go-version: '1.22'
 
       - name: Resolve dependencies
         run: |
@@ -27,7 +30,8 @@ jobs:
 
       - name: Build
         run: |
-          GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} go build -o xui-bot-${{ matrix.goos }}-${{ matrix.goarch }} ./cmd/bot
+          GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} \
+            go build -o xui-bot-${{ matrix.goos }}-${{ matrix.goarch }} ./cmd/bot
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
@@ -38,21 +42,38 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
-      - name: Download all artifacts
+      - name: Download amd64
         uses: actions/download-artifact@v4
         with:
-          path: artifacts
-          merge-multiple: true
+          name: xui-bot-linux-amd64
+          path: release/
+
+      - name: Download arm64
+        uses: actions/download-artifact@v4
+        with:
+          name: xui-bot-linux-arm64
+          path: release/
+
+      - name: List files
+        run: ls -la release/
 
       - name: Create Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/*
+          files: |
+            release/xui-bot-linux-amd64
+            release/xui-bot-linux-arm64
           tag_name: ${{ github.ref_name }}
           name: Release ${{ github.ref_name }}
+          generate_release_notes: true
+          body: |
+            ## xui-bot ${{ github.ref_name }}
+            
+            ### Что нового
+            - findServerIP для маппинга IP
+            - Пинг в Outbound Traffic
+            - Управление IP через меню настроек
           draft: false
           prerelease: false
         env:
