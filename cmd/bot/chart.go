@@ -4,86 +4,62 @@ import (
 	"bytes"
 	"database/sql"
 	"fmt"
-	"time"
 
 	"github.com/wcharczuk/go-chart/v2"
 	"github.com/wcharczuk/go-chart/v2/drawing"
 )
 
-type trafficPoint struct {
-	day  time.Time
+type inboundTraffic struct {
+	name string
 	up   float64
 	down float64
 }
 
-func getTrafficData(db *sql.DB, days int) (map[string][]trafficPoint, error) {
-	since := time.Now().AddDate(0, 0, -days).Unix()
-
+func getInboundTraffic(db *sql.DB) ([]inboundTraffic, error) {
 	rows, err := db.Query(`
-		SELECT i.tag, COALESCE(NULLIF(i.remark,''), i.tag) as name,
-		       DATE(ct.created_at, 'unixepoch') as day,
-		       SUM(ct.up)/1073741824.0 as up_gb,
-		       SUM(ct.down)/1073741824.0 as down_gb
-		FROM client_traffics ct
-		JOIN inbounds i ON i.id = ct.inbound_id
-		WHERE ct.created_at >= ?
-		GROUP BY i.id, day
-		ORDER BY day
-	`, since)
+		SELECT COALESCE(NULLIF(i.remark,''), i.tag) as name,
+		       COALESCE(SUM(ct.up),0)/1073741824.0 as up_gb,
+		       COALESCE(SUM(ct.down),0)/1073741824.0 as down_gb
+		FROM inbounds i
+		LEFT JOIN client_traffics ct ON ct.inbound_id = i.id
+		WHERE i.enable = 1
+		GROUP BY i.id
+		ORDER BY up_gb + down_gb DESC
+	`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	data := make(map[string][]trafficPoint)
+	var result []inboundTraffic
 	for rows.Next() {
-		var tag, name, dayStr string
-		var up, down float64
-		if err := rows.Scan(&tag, &name, &dayStr, &up, &down); err != nil {
+		var it inboundTraffic
+		if err := rows.Scan(&it.name, &it.up, &it.down); err != nil {
 			continue
 		}
-		day, err := time.Parse("2006-01-02", dayStr)
-		if err != nil {
-			continue
-		}
-		data[name] = append(data[name], trafficPoint{day: day, up: up, down: down})
+		result = append(result, it)
 	}
-	return data, nil
+	return result, nil
 }
 
-func buildTrafficChart(data map[string][]trafficPoint, days int) ([]byte, error) {
+func buildTrafficChart(data []inboundTraffic) ([]byte, error) {
 	if len(data) == 0 {
-		return nil, fmt.Errorf("no traffic data for last %d days", days)
+		return nil, fmt.Errorf("no traffic data")
 	}
 
-	end := time.Now().Truncate(24 * time.Hour)
-	start := end.AddDate(0, 0, -days+1)
+	names := make([]string, 0, len(data))
+	values := make([]float64, 0, len(data))
+	for _, it := range data {
+		names = append(names, it.name)
+		values = append(values, it.up+it.down)
+	}
 
-	graph := chart.Chart{
-		Title:  fmt.Sprintf("Traffic — last %d days", days),
-		Width:  1200,
-		Height: 600,
-		XAxis: chart.XAxis{
-			Name: "Date",
-			ValueFormatter: func(v interface{}) string {
-				if t, ok := v.(time.Time); ok {
-					return t.Format("02.01")
-				}
-				return ""
-			},
-			Range: &chart.ContinuousRange{
-				Min: float64(start.Unix()),
-				Max: float64(end.Unix()),
-			},
-		},
-		YAxis: chart.YAxis{
-			Name: "GB",
-			ValueFormatter: func(v interface{}) string {
-				if f, ok := v.(float64); ok {
-					return fmt.Sprintf("%.0f", f)
-				}
-				return ""
-			},
+	graph := chart.BarChart{
+		Title:   "Traffic per inbound (GB)",
+		Width:   1200,
+		Height:  600,
+		BarWidth: 60,
+		Bars: []chart.Value{
 		},
 	}
 
@@ -98,28 +74,16 @@ func buildTrafficChart(data map[string][]trafficPoint, days int) ([]byte, error)
 		{R: 149, G: 165, B: 166, A: 255},
 	}
 
-	idx := 0
-	for name, points := range data {
-		xVals := make([]float64, 0, len(points))
-		yVals := make([]float64, 0, len(points))
-		for _, p := range points {
-			xVals = append(xVals, float64(p.day.Unix()))
-			yVals = append(yVals, p.up+p.down)
-		}
-		graph.Series = append(graph.Series, chart.ContinuousSeries{
-			Name:    name,
-			XValues: xVals,
-			YValues: yVals,
+	for i, it := range data {
+		graph.Bars = append(graph.Bars, chart.Value{
+			Label: it.name,
+			Value: it.up + it.down,
 			Style: chart.Style{
-				StrokeColor: colors[idx%len(colors)],
-				StrokeWidth: 2,
+				FillColor:   colors[i%len(colors)],
+				StrokeColor: colors[i%len(colors)],
+				StrokeWidth: 1,
 			},
 		})
-		idx++
-	}
-
-	graph.Elements = []chart.Renderable{
-		chart.Legend(&graph),
 	}
 
 	var buf bytes.Buffer

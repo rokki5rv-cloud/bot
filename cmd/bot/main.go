@@ -633,12 +633,12 @@ func handleCallback(cb *tgbotapi.CallbackQuery, cfg *Config) {
 	case data == "chart":
 		answerCallback(cb, "Генерирую график...")
 		go func() {
-			data, err := getTrafficData(db, 30)
+			data, err := getInboundTraffic(db)
 			if err != nil {
 				botAPI.Send(tgbotapi.NewMessage(chatID, "❌ Ошибка: "+err.Error()))
 				return
 			}
-			img, err := buildTrafficChart(data, 30)
+			img, err := buildTrafficChart(data)
 			if err != nil {
 				botAPI.Send(tgbotapi.NewMessage(chatID, "❌ "+err.Error()))
 				return
@@ -647,7 +647,7 @@ func handleCallback(cb *tgbotapi.CallbackQuery, cfg *Config) {
 				Name:  "traffic.png",
 				Bytes: img,
 			})
-			photo.Caption = "📊 Трафик за последние 30 дней"
+			photo.Caption = "📊 Трафик по inbound'ам (GB)"
 			botAPI.Send(photo)
 		}()
 	case data == "settings":
