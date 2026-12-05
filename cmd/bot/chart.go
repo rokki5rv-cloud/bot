@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"fmt"
+	"strings"
 
 	"github.com/wcharczuk/go-chart/v2"
 	"github.com/wcharczuk/go-chart/v2/drawing"
@@ -22,7 +23,7 @@ func getInboundTraffic(db *sql.DB) ([]inboundTraffic, error) {
 		       COALESCE(SUM(ct.down),0)/1073741824.0 as down_gb
 		FROM inbounds i
 		LEFT JOIN client_traffics ct ON ct.inbound_id = i.id
-		WHERE i.enable = 1
+		WHERE i.enable = 1 AND i.protocol != 'http'
 		GROUP BY i.id
 		ORDER BY up_gb + down_gb DESC
 	`)
@@ -42,25 +43,24 @@ func getInboundTraffic(db *sql.DB) ([]inboundTraffic, error) {
 	return result, nil
 }
 
+func stripFlags(s string) string {
+	var out []rune
+	for _, r := range s {
+		if r >= 0x1F1E6 && r <= 0x1F1FF {
+			continue
+		}
+		out = append(out, r)
+	}
+	res := strings.TrimSpace(string(out))
+	if res == "" {
+		return s
+	}
+	return res
+}
+
 func buildTrafficChart(data []inboundTraffic) ([]byte, error) {
 	if len(data) == 0 {
 		return nil, fmt.Errorf("no traffic data")
-	}
-
-	names := make([]string, 0, len(data))
-	values := make([]float64, 0, len(data))
-	for _, it := range data {
-		names = append(names, it.name)
-		values = append(values, it.up+it.down)
-	}
-
-	graph := chart.BarChart{
-		Title:   "Traffic per inbound (GB)",
-		Width:   1200,
-		Height:  600,
-		BarWidth: 60,
-		Bars: []chart.Value{
-		},
 	}
 
 	colors := []drawing.Color{
@@ -74,9 +74,16 @@ func buildTrafficChart(data []inboundTraffic) ([]byte, error) {
 		{R: 149, G: 165, B: 166, A: 255},
 	}
 
+	graph := chart.BarChart{
+		Title:    "Traffic per inbound (GB)",
+		Width:    1200,
+		Height:   600,
+		BarWidth: 60,
+	}
+
 	for i, it := range data {
 		graph.Bars = append(graph.Bars, chart.Value{
-			Label: it.name,
+			Label: stripFlags(it.name),
 			Value: it.up + it.down,
 			Style: chart.Style{
 				FillColor:   colors[i%len(colors)],
