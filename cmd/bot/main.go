@@ -633,9 +633,9 @@ func handleCallback(cb *tgbotapi.CallbackQuery, cfg *Config) {
 		showSetIP(chatID, msgID, cfg)
 	case strings.HasPrefix(data, "setip:"):
 		tag := strings.TrimPrefix(data, "setip:")
-		answerCallback(cb, "Введите IP")
+		answerCallback(cb, "Введите Название-IP")
 		userState[cb.From.ID] = "awaiting_ip:" + tag
-		msg := tgbotapi.NewMessage(chatID, fmt.Sprintf("🌐 Введите IP для <code>%s</code>:\n\nФормат: 123.45.67.89\n\nИли /cancel для отмены", tag))
+		msg := tgbotapi.NewMessage(chatID, fmt.Sprintf("🌐 Введите сервер для <code>%s</code>:\n\nФормат: <code>Название-IP</code>\n\nПример: <code>Russia-77.88.8.8</code>\n\nИли /cancel для отмены", tag))
 		msg.ParseMode = "HTML"
 		msg.ReplyMarkup = cancelKeyboard()
 		botAPI.Send(msg)
