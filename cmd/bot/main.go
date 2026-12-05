@@ -1245,7 +1245,7 @@ func findServerIP(cfg *Config, tag, name string) string {
 
 func showOutbounds(chatID int64, msgID int, cfg *Config) {
 	rows, err := db.Query(`
-		SELECT i.tag, COALESCE(NULLIF(i.remark,''), i.tag) as name,
+		SELECT i.tag, COALESCE(NULLIF(i.remark,''), i.tag) as name, i.protocol,
 		       COALESCE(SUM(ct.up),0) as total_up,
 		       COALESCE(SUM(ct.down),0) as total_down
 		FROM inbounds i
@@ -1260,16 +1260,20 @@ func showOutbounds(chatID int64, msgID int, cfg *Config) {
 	}
 	defer rows.Close()
 
-	type row struct{ tag, name string; up, down int64 }
+	type row struct{ tag, name, proto string; up, down int64 }
 	var rowsData []row
 	var maxTotal int64
 
 	for rows.Next() {
 		var r row
-		rows.Scan(&r.tag, &r.name, &r.up, &r.down)
-		// Пропускаем локальные inbound'ы (telergam и т.п.)
+		rows.Scan(&r.tag, &r.name, &r.proto, &r.up, &r.down)
+		// Пропускаем локальные inbound'ы (http-подписки, telergam и т.п.)
 		tagLow := strings.ToLower(r.tag)
-		if strings.Contains(tagLow, "telergam") || strings.Contains(tagLow, "telegram") {
+		nameLow := strings.ToLower(r.name)
+		if r.proto == "http" ||
+			strings.Contains(tagLow, "telergam") || strings.Contains(tagLow, "telegram") ||
+			strings.Contains(nameLow, "telergam") || strings.Contains(nameLow, "telegram") ||
+			strings.Contains(nameLow, "local") {
 			continue
 		}
 		rowsData = append(rowsData, r)
@@ -1319,13 +1323,24 @@ func showOutbounds(chatID int64, msgID int, cfg *Config) {
 			case strings.Contains(tl, "russia") || strings.Contains(nl, "russia") || strings.Contains(r.name, "🇷🇺"):
 				flag = "🇷🇺"
 			}
+			prefix := flag + " "
+			hasEmoji := false
+			for _, c := range r.name {
+				if c >= 0x1F1E6 && c <= 0x1F1FF {
+					hasEmoji = true
+					break
+				}
+			}
+			if hasEmoji {
+				prefix = ""
+			}
 			pr := pings[r.tag]
 			if pr.ip == "" {
-				text += fmt.Sprintf("%d. %s <code>%s</code>  ⚠️ IP не задан\n   ↑ %s  ↓ %s  (%s)%s\n\n",
-					i+1, flag, r.name, FormatBytes(r.up), FormatBytes(r.down), FormatBytes(total), bar)
+				text += fmt.Sprintf("%d. %s<code>%s</code>  ⚠️ IP не задан\n   ↑ %s  ↓ %s  (%s)%s\n\n",
+					i+1, prefix, r.name, FormatBytes(r.up), FormatBytes(r.down), FormatBytes(total), bar)
 			} else {
-				text += fmt.Sprintf("%d. %s <code>%s</code>  %s\n   IP: %s\n   ↑ %s  ↓ %s  (%s)%s\n\n",
-					i+1, flag, r.name, pr.ping, pr.ip, FormatBytes(r.up), FormatBytes(r.down), FormatBytes(total), bar)
+				text += fmt.Sprintf("%d. %s<code>%s</code>  %s\n   IP: %s\n   ↑ %s  ↓ %s  (%s)%s\n\n",
+					i+1, prefix, r.name, pr.ping, pr.ip, FormatBytes(r.up), FormatBytes(r.down), FormatBytes(total), bar)
 			}
 		}
 	}
