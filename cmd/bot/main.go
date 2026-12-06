@@ -783,6 +783,11 @@ func handleTextInput(m *tgbotapi.Message, cfg *Config) {
 			botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, "❌ Ошибка: "+err.Error()))
 			return
 		}
+		// Синхронизировать client_traffics (иначе подписка показывает старую дату)
+		_, err = db.Exec("UPDATE client_traffics SET expiry_time=? WHERE email=?", dateMs, email)
+		if err != nil {
+			log.Printf("⚠️ client_traffics sync failed: %v", err)
+		}
 		restartXraySilent()
 
 		delete(userState, m.From.ID)
