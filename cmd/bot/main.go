@@ -373,6 +373,16 @@ func main() {
 	}
 	log.Printf("Authorized: %s", botAPI.Self.UserName)
 
+	// Загрузить часовой пояс MSK
+	var locErr error
+	mskLoc, locErr = time.LoadLocation("Europe/Moscow")
+	if locErr != nil {
+		log.Printf("⚠️ Не удалось загрузить Europe/Moscow, используем UTC")
+		mskLoc = time.UTC
+	} else {
+		log.Printf("🕐 Часовой пояс: Europe/Moscow (UTC+3)")
+	}
+
 	u := tgbotapi.NewUpdate(0)
 	u.Timeout = 60
 	// Start ping monitor (every 3h, alerts after 3 failures)
@@ -764,9 +774,9 @@ func handleTextInput(m *tgbotapi.Message, cfg *Config) {
 
 		var parsed time.Time
 		var err error
-		parsed, err = time.Parse("02.01.2006 15:04", input)
+		parsed, err = time.ParseInLocation("02.01.2006 15:04", input, mskLoc)
 		if err != nil {
-			parsed, err = time.Parse("02.01.2006", input)
+			parsed, err = time.ParseInLocation("02.01.2006", input, mskLoc)
 			if err == nil {
 				parsed = parsed.Add(23*time.Hour + 59*time.Minute + 59*time.Second)
 			}
