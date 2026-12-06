@@ -54,6 +54,7 @@ type cpuStat struct {
 var (
 	db        *sql.DB
 	botAPI    *tgbotapi.BotAPI
+	mskLoc    *time.Location
 	adminIDs  []int64
 	userState = make(map[int64]string)
 )
