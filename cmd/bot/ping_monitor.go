@@ -99,7 +99,7 @@ func tcpLatencyStr(tag, ip string) string {
 	}
 	ms, err := tcpDialLatency(ip, port)
 	if err != nil {
-		return "⏱ failed"
+		return fmt.Sprintf("⏱ failed (%s)", err.Error())
 	}
 	return fmt.Sprintf("⏱ %d мс", ms)
 }
