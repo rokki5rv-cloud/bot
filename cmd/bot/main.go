@@ -1285,54 +1285,51 @@ func findServerIP(cfg *Config, tag, name string) string {
 }
 
 func showOutbounds(chatID int64, msgID int, cfg *Config) {
+	// Список серверов из config.json outbounds (как в панели 3X-UI)
+	outbounds := getOutboundsList()
+
+	// Трафик из БД по inbound (remark/tag) — best effort
+	trafficMap := make(map[string][2]int64)
 	rows, err := db.Query(`
-		SELECT i.tag, COALESCE(NULLIF(i.remark,''), i.tag) as name, i.protocol,
-		       COALESCE(SUM(ct.up),0) as total_up,
-		       COALESCE(SUM(ct.down),0) as total_down
+		SELECT COALESCE(NULLIF(i.remark,''), i.tag) as name,
+		       COALESCE(SUM(ct.up),0), COALESCE(SUM(ct.down),0)
 		FROM inbounds i
 		LEFT JOIN client_traffics ct ON ct.inbound_id = i.id
 		WHERE i.enable = 1
-		GROUP BY i.id
-		ORDER BY total_up + total_down DESC
-	`)
-	if err != nil {
-		botAPI.Send(tgbotapi.NewMessage(chatID, "❌ Ошибка: "+err.Error()))
-		return
+		GROUP BY i.id`)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var name string
+			var up, down int64
+			rows.Scan(&name, &up, &down)
+			trafficMap[name] = [2]int64{up, down}
+		}
 	}
-	defer rows.Close()
 
-	type row struct{ tag, name, proto string; up, down int64 }
+	type row struct{ tag, name, proto, ip string; up, down int64 }
 	var rowsData []row
 	var maxTotal int64
-
-	for rows.Next() {
-		var r row
-		rows.Scan(&r.tag, &r.name, &r.proto, &r.up, &r.down)
-		// Пропускаем локальные inbound'ы (http-подписки, telergam и т.п.)
-		tagLow := strings.ToLower(r.tag)
-		nameLow := strings.ToLower(r.name)
-		if r.proto == "http" ||
-			strings.Contains(tagLow, "telergam") || strings.Contains(tagLow, "telegram") ||
-			strings.Contains(nameLow, "telergam") || strings.Contains(nameLow, "telegram") ||
-			strings.Contains(nameLow, "local") {
-			continue
+	for _, ob := range outbounds {
+		var up, down int64
+		if t, ok := trafficMap[ob.Tag]; ok {
+			up, down = t[0], t[1]
 		}
-		rowsData = append(rowsData, r)
-		if t := r.up + r.down; t > maxTotal {
+		rowsData = append(rowsData, row{tag: ob.Tag, name: ob.Tag, proto: ob.Protocol, ip: ob.Address, up: up, down: down})
+		if t := up + down; t > maxTotal {
 			maxTotal = t
 		}
 	}
 
-	// Параллельный пинг
+	// Параллельный TCP probe по порту из config.json
 	type pingResult struct{ tag, ip, ping string }
 	pings := make(map[string]pingResult)
 	if len(rowsData) > 0 {
 		done := make(chan pingResult, len(rowsData))
 		for _, r := range rowsData {
-			go func(tag, name string) {
-				ip := findServerIP(cfg, tag, name)
+			go func(tag, ip string) {
 				done <- pingResult{tag, ip, tcpLatencyStr(tag, ip)}
-			}(r.tag, r.name)
+			}(r.tag, r.ip)
 		}
 		for range rowsData {
 			res := <-done
@@ -1351,53 +1348,25 @@ func showOutbounds(chatID int64, msgID int, cfg *Config) {
 				bar = "  " + progressBar(float64(total)/float64(maxTotal), 10)
 			}
 			flag := "🌐"
-			tl, nl := strings.ToLower(r.tag), strings.ToLower(r.name)
+			tl := strings.ToLower(r.tag)
 			switch {
-			case strings.Contains(tl, "nether") || strings.Contains(nl, "nether") || strings.Contains(r.name, "🇳🇱"):
-				flag = "🇳🇱"
-			case strings.Contains(tl, "sweden") || strings.Contains(nl, "sweden") || strings.Contains(r.name, "🇸🇪"):
-				flag = "🇸🇪"
-			case strings.Contains(tl, "usa") || strings.Contains(nl, "usa") || strings.Contains(r.name, "🇺🇸"):
-				flag = "🇺🇸"
-			case strings.Contains(tl, "german") || strings.Contains(nl, "german") || strings.Contains(r.name, "🇩🇪"):
-				flag = "🇩🇪"
-			case strings.Contains(tl, "russia") || strings.Contains(nl, "russia") || strings.Contains(r.name, "🇷🇺"):
-				flag = "🇷🇺"
-			}
-			prefix := flag + " "
-			hasEmoji := false
-			for _, c := range r.name {
-				if c >= 0x1F1E6 && c <= 0x1F1FF {
-					hasEmoji = true
-					break
-				}
-			}
-			if hasEmoji {
-				prefix = ""
+			case strings.Contains(tl, "nether"): flag = "🇳🇱"
+			case strings.Contains(tl, "sweden"): flag = "🇸🇪"
+			case strings.Contains(tl, "usa"):     flag = "🇺🇸"
+			case strings.Contains(tl, "german"):  flag = "🇩🇪"
+			case strings.Contains(tl, "russia"):  flag = "🇷🇺"
 			}
 			pr := pings[r.tag]
-			if pr.ip == "" {
-				text += fmt.Sprintf("%d. %s<code>%s</code>  ⚠️ IP не задан\n   ↑ %s  ↓ %s  (%s)%s\n\n",
-					i+1, prefix, r.name, FormatBytes(r.up), FormatBytes(r.down), FormatBytes(total), bar)
-			} else {
-				text += fmt.Sprintf("%d. %s<code>%s</code>  %s\n   IP: %s\n   ↑ %s  ↓ %s  (%s)%s\n\n",
-					i+1, prefix, r.name, pr.ping, pr.ip, FormatBytes(r.up), FormatBytes(r.down), FormatBytes(total), bar)
-			}
+			text += fmt.Sprintf("%d. %s<code>%s</code>  %s\n   IP: %s\n   ↑ %s  ↓ %s  (%s)%s\n\n",
+				i+1, flag, r.name, pr.ping, pr.ip, FormatBytes(r.up), FormatBytes(r.down), FormatBytes(total), bar)
 		}
 	}
 
-	// Кнопки ввода IP
-	var kbRows [][]tgbotapi.InlineKeyboardButton
-	for _, r := range rowsData {
-		if findServerIP(cfg, r.tag, r.name) == "" {
-			kbRows = append(kbRows, tgbotapi.NewInlineKeyboardRow(
-				tgbotapi.NewInlineKeyboardButtonData(fmt.Sprintf("🌐 Ввести IP: %s", r.name), "setip:"+r.tag),
-			))
-		}
+	kbRows := []tgbotapi.InlineKeyboardRow{
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("◀️ Назад", "back"),
+		),
 	}
-	kbRows = append(kbRows, tgbotapi.NewInlineKeyboardRow(
-		tgbotapi.NewInlineKeyboardButtonData("◀️ Назад", "back"),
-	))
 
 	msg := tgbotapi.NewEditMessageText(chatID, msgID, "🌐 <b>Outbound Traffic</b>\n\n"+text)
 	msg.ParseMode = "HTML"

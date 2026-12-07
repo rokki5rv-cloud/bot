@@ -58,6 +58,43 @@ func loadOutboundPorts() {
 	}
 }
 
+
+// OutboundInfo — данные outbound'а из config.json
+type OutboundInfo struct {
+	Tag      string
+	Address  string
+	Port     int
+	Protocol string
+}
+
+// getOutboundsList читает outbounds из config.json (vless/vmess/trojan с address)
+func getOutboundsList() []OutboundInfo {
+	data, err := os.ReadFile("/usr/local/x-ui/bin/config.json")
+	if err != nil {
+		return nil
+	}
+	var cfg struct {
+		Outbounds []struct {
+			Tag      string `json:"tag"`
+			Protocol string `json:"protocol"`
+			Settings struct {
+				Address string `json:"address"`
+				Port    int    `json:"port"`
+			} `json:"settings"`
+		} `json:"outbounds"`
+	}
+	if json.Unmarshal(data, &cfg) != nil {
+		return nil
+	}
+	var res []OutboundInfo
+	for _, ob := range cfg.Outbounds {
+		if (ob.Protocol == "vless" || ob.Protocol == "vmess" || ob.Protocol == "trojan") && ob.Settings.Address != "" {
+			res = append(res, OutboundInfo{ob.Tag, ob.Settings.Address, ob.Settings.Port, ob.Protocol})
+		}
+	}
+	return res
+}
+
 func loadPingState() {
 	data, err := os.ReadFile(pingStateFile)
 	if err != nil {
