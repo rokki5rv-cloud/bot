@@ -311,7 +311,7 @@ func mainKeyboard() *tgbotapi.InlineKeyboardMarkup {
 			tgbotapi.NewInlineKeyboardButtonData("⚙️ Настройки", "settings"),
 		),
 		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("📊 График трафика", "chart"),
+			tgbotapi.NewInlineKeyboardButtonData("📡 Мониторинг", "monitor"),
 		),
 		tgbotapi.NewInlineKeyboardRow(
 			tgbotapi.NewInlineKeyboardButtonData("🔄 Обновить", "upd"),
@@ -716,7 +716,29 @@ func handleCallback(cb *tgbotapi.CallbackQuery, cfg *Config) {
 	case data == "nodes":
 		answerCallback(cb, "")
 		showNodeStats(chatID, msgID)
-	case data == "chart":
+	case data == "monitor":
+		answerCallback(cb, "")
+		text := fmt.Sprintf("📡 <b>Мониторинг серверов</b>\n\n%s", GetMonitorStatus())
+		msg := tgbotapi.NewEditMessageText(chatID, msgID, text)
+		msg.ParseMode = "HTML"
+		msg.ReplyMarkup = tgbotapi.NewInlineKeyboardMarkup(
+			tgbotapi.NewInlineKeyboardRow(
+				tgbotapi.NewInlineKeyboardButtonData("✅ Включить", "monitor_on"),
+				tgbotapi.NewInlineKeyboardButtonData("❌ Отключить", "monitor_off"),
+			),
+			tgbotapi.NewInlineKeyboardRow(
+				tgbotapi.NewInlineKeyboardButtonData("1ч", "monitor_1h"),
+				tgbotapi.NewInlineKeyboardButtonData("2ч", "monitor_2h"),
+				tgbotapi.NewInlineKeyboardButtonData("6ч", "monitor_6h"),
+				tgbotapi.NewInlineKeyboardButtonData("12ч", "monitor_12h"),
+			),
+			tgbotapi.NewInlineKeyboardRow(
+				tgbotapi.NewInlineKeyboardButtonData("◀️ Назад", "back"),
+			),
+		)
+		botAPI.Send(msg)
+
+	case data == "chart":  // оставлен для совместимости
 		answerCallback(cb, "Генерирую график...")
 		go func() {
 			data, err := getInboundTraffic(db)
