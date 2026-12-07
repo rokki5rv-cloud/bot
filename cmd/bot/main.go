@@ -1331,7 +1331,7 @@ func showOutbounds(chatID int64, msgID int, cfg *Config) {
 		for _, r := range rowsData {
 			go func(tag, name string) {
 				ip := findServerIP(cfg, tag, name)
-				done <- pingResult{tag, ip, pingHost(ip)}
+				done <- pingResult{tag, ip, tcpLatencyStr(tag, ip)}
 			}(r.tag, r.name)
 		}
 		for range rowsData {

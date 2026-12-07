@@ -90,6 +90,20 @@ func icmpPingLatency(ip string) (int, error) {
 	return 0, fmt.Errorf("icmp not implemented")
 }
 
+// tcpLatencyStr — TCP dial по inbound-порту (как кнопка TCP в панели x-ui).
+// Возвращает строку в том же формате что pingHost, чтобы вёрстка меню не поехала.
+func tcpLatencyStr(tag, ip string) string {
+	port := getInboundPort(tag)
+	if port == 0 || ip == "" {
+		return "⏱ n/a"
+	}
+	ms, err := tcpDialLatency(ip, port)
+	if err != nil {
+		return "⏱ failed"
+	}
+	return fmt.Sprintf("⏱ %d мс", ms)
+}
+
 func startPingMonitor(cfg *Config) {
 	loadPingState()
 	go func() {
