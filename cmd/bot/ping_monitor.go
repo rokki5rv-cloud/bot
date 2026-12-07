@@ -3,8 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -12,15 +12,17 @@ import (
 )
 
 type PingState struct {
-	Failures map[string]int `json:"failures"` // tag -> consecutive failures
-	LastPing map[string]int64 `json:"last_ping"` // tag -> timestamp
+	Failures map[string]int    `json:"failures"`
+	LastPing map[string]int64  `json:"last_ping"`
+	Latency  map[string]int    `json:"latency_ms"`
 }
 
 var (
-	pingState     PingState
-	pingStateFile = "/etc/xui-bot/ping_state.json"
-	pingInterval  = 3 * time.Hour
+	pingState      PingState
+	pingStateFile  = "/etc/xui-bot/ping_state.json"
+	pingInterval   = 3 * time.Hour
 	alertThreshold = 3
+	tcpTimeout     = 3 * time.Second
 )
 
 func loadPingState() {
@@ -29,6 +31,7 @@ func loadPingState() {
 		pingState = PingState{
 			Failures: make(map[string]int),
 			LastPing: make(map[string]int64),
+			Latency:  make(map[string]int),
 		}
 		return
 	}
@@ -39,6 +42,9 @@ func loadPingState() {
 	if pingState.LastPing == nil {
 		pingState.LastPing = make(map[string]int64)
 	}
+	if pingState.Latency == nil {
+		pingState.Latency = make(map[string]int)
+	}
 }
 
 func savePingState() {
@@ -46,32 +52,46 @@ func savePingState() {
 	os.WriteFile(pingStateFile, data, 0644)
 }
 
-func pingHostMonitor(ip string) (int, error) {
+// TCP dial-only probe — как кнопка "TCP" в панели x-ui
+func tcpDialLatency(ip string, port int) (int, error) {
 	if ip == "" {
 		return 0, fmt.Errorf("empty IP")
 	}
-	cmd := exec.Command("ping", "-c", "3", "-W", "2", ip)
-	out, err := cmd.Output()
+	addr := fmt.Sprintf("%s:%d", ip, port)
+	start := time.Now()
+	conn, err := net.DialTimeout("tcp", addr, tcpTimeout)
 	if err != nil {
 		return 0, err
 	}
-	for _, line := range strings.Split(string(out), "\n") {
-		if strings.Contains(line, "time=") {
-			parts := strings.Split(line, "time=")
-			if len(parts) > 1 {
-				timeStr := strings.Split(parts[1], " ")[0]
-				var ms int
-				fmt.Sscanf(timeStr, "%d", &ms)
-				return ms, nil
-			}
-		}
+	defer conn.Close()
+	return int(time.Since(start).Milliseconds()), nil
+}
+
+// Получить порт inbound'а из БД
+func getInboundPort(tag string) int {
+	var port int
+	err := db.QueryRow("SELECT port FROM inbounds WHERE tag=?", tag).Scan(&port)
+	if err != nil {
+		return 0
 	}
-	return 0, fmt.Errorf("no ping data")
+	return port
+}
+
+// Fallback: ICMP ping (если порт неизвестен)
+func icmpPingLatency(ip string) (int, error) {
+	if ip == "" {
+		return 0, fmt.Errorf("empty IP")
+	}
+	conn, err := net.DialTimeout("udp", ip+":0", tcpTimeout)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	return 0, fmt.Errorf("icmp not implemented")
 }
 
 func startPingMonitor(cfg *Config) {
 	loadPingState()
-	
 	go func() {
 		for {
 			checkAllServers(cfg)
@@ -82,40 +102,60 @@ func startPingMonitor(cfg *Config) {
 
 func checkAllServers(cfg *Config) {
 	var alerts []string
-	
+
 	for tag, ip := range cfg.ServerIPs {
-		ms, err := pingHostMonitor(ip)
+		port := getInboundPort(tag)
+		if port == 0 {
+			// Порт не найден — пропускаем
+			continue
+		}
+
+		ms, err := tcpDialLatency(ip, port)
 		now := time.Now().Unix()
-		
+
 		if err != nil {
 			pingState.Failures[tag]++
+			pingState.Latency[tag] = 0
 			if pingState.Failures[tag] >= alertThreshold {
-				alerts = append(alerts, fmt.Sprintf("❌ %s (%s) — не отвечает %d проверок подряд", tag, ip, pingState.Failures[tag]))
+				alerts = append(alerts, fmt.Sprintf("❌ %s (%s:%d) — TCP порт не отвечает %d проверок подряд", tag, ip, port, pingState.Failures[tag]))
 			}
 		} else {
 			if pingState.Failures[tag] > 0 {
-				alerts = append(alerts, fmt.Sprintf("✅ %s (%s) — восстановлен (пинг %d мс)", tag, ip, ms))
+				alerts = append(alerts, fmt.Sprintf("✅ %s (%s:%d) — восстановлен (TCP %d мс)", tag, ip, port, ms))
 			}
 			pingState.Failures[tag] = 0
 			pingState.LastPing[tag] = now
+			pingState.Latency[tag] = ms
 		}
 	}
-	
+
 	savePingState()
-	
-	// Отправить алерты
+
 	if len(alerts) > 0 {
 		sendPingAlerts(alerts, cfg)
 	}
 }
 
 func sendPingAlerts(alerts []string, cfg *Config) {
-	text := "🔔 <b>Мониторинг серверов</b>\n\n"
+	text := "🔔 <b>Мониторинг серверов (TCP)</b>\n\n"
 	text += strings.Join(alerts, "\n")
-	
+
 	for _, adminID := range cfg.AdminIDs {
 		msg := tgbotapi.NewMessage(adminID, text)
 		msg.ParseMode = "HTML"
 		botAPI.Send(msg)
 	}
+}
+
+// Экспортируемая функция для showOutbounds
+func getServerLatency(tag string, ip string) (int, bool) {
+	port := getInboundPort(tag)
+	if port == 0 || ip == "" {
+		return 0, false
+	}
+	ms, err := tcpDialLatency(ip, port)
+	if err != nil {
+		return 0, false
+	}
+	return ms, true
 }
