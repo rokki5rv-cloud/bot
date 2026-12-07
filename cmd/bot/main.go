@@ -693,7 +693,13 @@ func handleCallback(cb *tgbotapi.CallbackQuery, cfg *Config) {
 				},
 			},
 		}
-		botAPI.Send(msg)
+		// Request вместо Send — не плодит дубли при повторных нажатиях
+		if _, err := botAPI.Request(msg); err != nil {
+			// Игнорируем "message is not modified"
+			if !strings.Contains(err.Error(), "message is not modified") {
+				log.Printf("monitor edit error: %v", err)
+			}
+		}
 
 	case data == "chart":  // оставлен для совместимости
 		answerCallback(cb, "Генерирую график...")
