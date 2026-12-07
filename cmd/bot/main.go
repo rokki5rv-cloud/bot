@@ -452,51 +452,6 @@ func handleCommand(m *tgbotapi.Message, cfg *Config) {
 		showActiveConnections(m.Chat.ID, 0)
 	case "nodes":
 		showNodeStats(m.Chat.ID, 0)
-	case "monitor":
-		// /monitor, /monitor on, /monitor off, /monitor interval 2
-		parts := strings.Fields(m.Text)
-		if len(parts) == 1 {
-			// Просто статус
-			text := fmt.Sprintf("📡 <b>Мониторинг серверов</b>\n\n%s", GetMonitorStatus())
-			msg := tgbotapi.NewMessage(m.Chat.ID, text)
-			msg.ParseMode = "HTML"
-			// Кнопки управления
-			msg.ReplyMarkup = tgbotapi.NewInlineKeyboardMarkup(
-				tgbotapi.NewInlineKeyboardRow(
-					tgbotapi.NewInlineKeyboardButtonData("✅ Включить", "monitor_on"),
-					tgbotapi.NewInlineKeyboardButtonData("❌ Отключить", "monitor_off"),
-				),
-				tgbotapi.NewInlineKeyboardRow(
-					tgbotapi.NewInlineKeyboardButtonData("1ч", "monitor_1h"),
-					tgbotapi.NewInlineKeyboardButtonData("2ч", "monitor_2h"),
-					tgbotapi.NewInlineKeyboardButtonData("6ч", "monitor_6h"),
-					tgbotapi.NewInlineKeyboardButtonData("12ч", "monitor_12h"),
-				),
-			)
-			botAPI.Send(msg)
-		} else if len(parts) == 2 {
-			cmd := strings.ToLower(parts[1])
-			if cmd == "on" {
-				SetMonitorEnabled(true)
-				botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, "✅ Мониторинг включён"))
-			} else if cmd == "off" {
-				SetMonitorEnabled(false)
-				botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, "❌ Мониторинг отключён"))
-			} else if strings.HasPrefix(cmd, "interval") {
-				// /monitor interval 2
-				botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, "Используйте: /monitor interval <часы>"))
-			}
-		} else if len(parts) == 3 && strings.ToLower(parts[1]) == "interval" {
-			hours := 0
-			fmt.Sscanf(parts[2], "%d", &hours)
-			if hours >= 1 && hours <= 24 {
-				SetMonitorInterval(hours)
-				botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, fmt.Sprintf("✅ Интервал изменён на %d ч", hours)))
-			} else {
-				botAPI.Send(tgbotapi.NewMessage(m.Chat.ID, "❌ Интервал должен быть от 1 до 24 часов"))
-			}
-		}
-
 	case "ping":
 		start := time.Now()
 		err := db.Ping()
