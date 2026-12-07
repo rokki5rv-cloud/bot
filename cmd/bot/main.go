@@ -1358,7 +1358,7 @@ func showOutbounds(chatID int64, msgID int, cfg *Config) {
 			}
 			pr := pings[r.tag]
 			text += fmt.Sprintf("%d. %s<code>%s</code>  %s\n   IP: %s\n   ↑ %s  ↓ %s  (%s)%s\n\n",
-				i+1, flag, r.name, pr.ping, pr.ip, FormatBytes(r.up), FormatBytes(r.down), FormatBytes(total), bar)
+				i+1, flag, r.name, colorPing(pr.ping), pr.ip, FormatBytes(r.up), FormatBytes(r.down), FormatBytes(total), bar)
 		}
 	}
 

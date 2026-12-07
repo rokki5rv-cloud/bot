@@ -22,8 +22,8 @@ var (
 	outboundPorts = make(map[string]int) // IP -> port
 	pingState      PingState
 	pingStateFile  = "/etc/xui-bot/ping_state.json"
-	pingInterval   = 3 * time.Hour
-	alertThreshold = 3
+	pingInterval   = 1 * time.Hour
+	alertThreshold = 1
 	tcpTimeout     = 3 * time.Second
 )
 
@@ -95,7 +95,23 @@ func getOutboundsList() []OutboundInfo {
 	return res
 }
 
-func loadPingState() {
+
+func escapeHTML(s string) string {
+	s = strings.ReplaceAll(s, "&", "&amp;")
+	s = strings.ReplaceAll(s, "<", "&lt;")
+	s = strings.ReplaceAll(s, ">", "&gt;")
+	return s
+}
+
+// colorPing — выделить failed красным (🔴 + bold)
+func colorPing(s string) string {
+	if strings.Contains(s, "failed") {
+		return "🔴 <b>" + escapeHTML(s) + "</b>"
+	}
+	return escapeHTML(s)
+}
+
+() {
 	data, err := os.ReadFile(pingStateFile)
 	if err != nil {
 		pingState = PingState{
@@ -195,35 +211,27 @@ func startPingMonitor(cfg *Config) {
 
 func checkAllServers(cfg *Config) {
 	var alerts []string
-
-	for tag, ip := range cfg.ServerIPs {
-		port := getInboundPort(tag)
-		if port == 0 {
-			// Порт не найден — пропускаем
-			continue
-		}
-
-		ms, err := tcpDialLatency(ip, port)
+	outbounds := getOutboundsList()
+	for _, ob := range outbounds {
+		ms, err := tcpDialLatency(ob.Address, ob.Port)
 		now := time.Now().Unix()
-
 		if err != nil {
-			pingState.Failures[tag]++
-			pingState.Latency[tag] = 0
-			if pingState.Failures[tag] >= alertThreshold {
-				alerts = append(alerts, fmt.Sprintf("❌ %s (%s:%d) — TCP порт не отвечает %d проверок подряд", tag, ip, port, pingState.Failures[tag]))
+			pingState.Failures[ob.Tag]++
+			// алерт ровно один раз при достижении порога (без спама каждый час)
+			if pingState.Failures[ob.Tag] == alertThreshold {
+				alerts = append(alerts, fmt.Sprintf("🔴 <b>%s</b> (%s:%d) — недоступен: %s",
+					ob.Tag, ob.Address, ob.Port, escapeHTML(err.Error())))
 			}
 		} else {
-			if pingState.Failures[tag] > 0 {
-				alerts = append(alerts, fmt.Sprintf("✅ %s (%s:%d) — восстановлен (TCP %d мс)", tag, ip, port, ms))
+			if pingState.Failures[ob.Tag] > 0 {
+				alerts = append(alerts, fmt.Sprintf("✅ <b>%s</b> (%s:%d) — восстановлен (TCP %d мс)",
+					ob.Tag, ob.Address, ob.Port, ms))
 			}
-			pingState.Failures[tag] = 0
-			pingState.LastPing[tag] = now
-			pingState.Latency[tag] = ms
+			pingState.Failures[ob.Tag] = 0
+			pingState.LastPing[ob.Tag] = now
 		}
 	}
-
 	savePingState()
-
 	if len(alerts) > 0 {
 		sendPingAlerts(alerts, cfg)
 	}
