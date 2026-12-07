@@ -12,6 +12,11 @@ import (
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
 
+type MonitorConfig struct {
+	Enabled  bool `json:"enabled"`
+	Interval int  `json:"interval_hours"` // 1, 2, 6, 12, 24
+}
+
 type PingState struct {
 	Failures map[string]int    `json:"failures"`
 	LastPing map[string]int64  `json:"last_ping"`
@@ -19,12 +24,15 @@ type PingState struct {
 }
 
 var (
-	outboundPorts = make(map[string]int) // IP -> port
-	pingState      PingState
-	pingStateFile  = "/etc/xui-bot/ping_state.json"
-	pingInterval   = 1 * time.Hour
-	alertThreshold = 1
-	tcpTimeout     = 3 * time.Second
+	monitorConfig     MonitorConfig
+	monitorConfigFile = "/etc/xui-bot/monitor.json"
+	monitorStop       chan struct{}
+	outboundPorts     = make(map[string]int) // IP -> port
+	pingState         PingState
+	pingStateFile     = "/etc/xui-bot/ping_state.json"
+	pingInterval      = 1 * time.Hour
+	alertThreshold    = 1
+	tcpTimeout        = 3 * time.Second
 )
 
 
@@ -109,6 +117,62 @@ func colorPing(s string) string {
 		return "🔴 <b>" + escapeHTML(s) + "</b>"
 	}
 	return escapeHTML(s)
+}
+
+
+func loadMonitorConfig() {
+	data, err := os.ReadFile(monitorConfigFile)
+	if err != nil {
+		// По умолчанию: включено, 1 час
+		monitorConfig = MonitorConfig{Enabled: true, Interval: 1}
+		return
+	}
+	json.Unmarshal(data, &monitorConfig)
+	if monitorConfig.Interval == 0 {
+		monitorConfig.Interval = 1
+	}
+	log.Printf("📡 Мониторинг: enabled=%v, interval=%dh", monitorConfig.Enabled, monitorConfig.Interval)
+}
+
+func saveMonitorConfig() {
+	data, _ := json.MarshalIndent(monitorConfig, "", "  ")
+	os.WriteFile(monitorConfigFile, data, 0644)
+}
+
+func GetMonitorStatus() string {
+	if monitorConfig.Enabled {
+		return fmt.Sprintf("✅ Включён (каждые %d ч)", monitorConfig.Interval)
+	}
+	return "❌ Отключён"
+}
+
+func SetMonitorEnabled(enabled bool) {
+	monitorConfig.Enabled = enabled
+	saveMonitorConfig()
+	// Перезапустить мониторинг
+	if monitorStop != nil {
+		close(monitorStop)
+		monitorStop = nil
+	}
+	if enabled {
+		startPingMonitor(nil) // перезапуск
+	}
+}
+
+func SetMonitorInterval(hours int) {
+	if hours < 1 || hours > 24 {
+		return
+	}
+	monitorConfig.Interval = hours
+	saveMonitorConfig()
+	// Перезапустить с новым интервалом
+	if monitorStop != nil {
+		close(monitorStop)
+		monitorStop = nil
+	}
+	if monitorConfig.Enabled {
+		startPingMonitor(nil)
+	}
 }
 
 func loadPingState() {
