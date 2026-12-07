@@ -1362,7 +1362,7 @@ func showOutbounds(chatID int64, msgID int, cfg *Config) {
 		}
 	}
 
-	kbRows := []tgbotapi.InlineKeyboardRow{
+	kbRows := [][]tgbotapi.InlineKeyboardButton{
 		tgbotapi.NewInlineKeyboardRow(
 			tgbotapi.NewInlineKeyboardButtonData("◀️ Назад", "back"),
 		),
