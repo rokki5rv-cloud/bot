@@ -18,12 +18,44 @@ type PingState struct {
 }
 
 var (
+	outboundPorts = make(map[string]int) // IP -> port
 	pingState      PingState
 	pingStateFile  = "/etc/xui-bot/ping_state.json"
 	pingInterval   = 3 * time.Hour
 	alertThreshold = 3
 	tcpTimeout     = 3 * time.Second
 )
+
+
+// loadOutboundPorts парсит /usr/local/x-ui/bin/config.json и строит карту IP->port
+func loadOutboundPorts() {
+	configPath := "/usr/local/x-ui/bin/config.json"
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		log.Printf("⚠️ Не удалось прочитать %s: %v", configPath, err)
+		return
+	}
+	var cfg struct {
+		Outbounds []struct {
+			Tag      string `json:"tag"`
+			Protocol string `json:"protocol"`
+			Settings struct {
+				Address string `json:"address"`
+				Port    int    `json:"port"`
+			} `json:"settings"`
+		} `json:"outbounds"`
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		log.Printf("⚠️ Не удалось парсить config.json: %v", err)
+		return
+	}
+	for _, ob := range cfg.Outbounds {
+		if ob.Protocol == "vless" && ob.Settings.Address != "" {
+			outboundPorts[ob.Settings.Address] = ob.Settings.Port
+			log.Printf("🌐 Outbound %s: %s:%d", ob.Tag, ob.Settings.Address, ob.Settings.Port)
+		}
+	}
+}
 
 func loadPingState() {
 	data, err := os.ReadFile(pingStateFile)
@@ -93,8 +125,16 @@ func icmpPingLatency(ip string) (int, error) {
 // tcpLatencyStr — TCP dial по inbound-порту (как кнопка TCP в панели x-ui).
 // Возвращает строку в том же формате что pingHost, чтобы вёрстка меню не поехала.
 func tcpLatencyStr(tag, ip string) string {
-	port := getInboundPort(tag)
-	if port == 0 || ip == "" {
+	if ip == "" {
+		return "⏱ n/a"
+	}
+	// Искать порт в outbounds по IP
+	port, ok := outboundPorts[ip]
+	if !ok {
+		// Fallback: искать по inbound tag
+		port = getInboundPort(tag)
+	}
+	if port == 0 {
 		return "⏱ n/a"
 	}
 	ms, err := tcpDialLatency(ip, port)
@@ -105,6 +145,7 @@ func tcpLatencyStr(tag, ip string) string {
 }
 
 func startPingMonitor(cfg *Config) {
+	loadOutboundPorts()
 	loadPingState()
 	go func() {
 		for {
