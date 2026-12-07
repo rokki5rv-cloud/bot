@@ -111,7 +111,7 @@ func colorPing(s string) string {
 	return escapeHTML(s)
 }
 
-() {
+func loadPingState() {
 	data, err := os.ReadFile(pingStateFile)
 	if err != nil {
 		pingState = PingState{
