@@ -246,11 +246,11 @@ func tcpLatencyStr(tag, ip string) string {
 	if ip == "" {
 		return "⏱ n/a"
 	}
-	// Искать порт в outbounds по IP
-	port, ok := outboundPorts[ip]
-	if !ok {
-		// Fallback: искать по inbound tag
-		port = getInboundPort(tag)
+	// Читать config.json каждый раз — порты могут меняться
+	port := getPortByIP(ip)
+	if port == 0 {
+		// Fallback: кэш из loadOutboundPorts
+		port = outboundPorts[ip]
 	}
 	if port == 0 {
 		return "⏱ n/a"
@@ -260,6 +260,32 @@ func tcpLatencyStr(tag, ip string) string {
 		return fmt.Sprintf("⏱ failed (%s)", err.Error())
 	}
 	return fmt.Sprintf("⏱ %d мс", ms)
+}
+
+// getPortByIP читает config.json и ищет порт по IP
+func getPortByIP(ip string) int {
+	data, err := os.ReadFile("/usr/local/x-ui/bin/config.json")
+	if err != nil {
+		return 0
+	}
+	var cfg struct {
+		Outbounds []struct {
+			Protocol string `json:"protocol"`
+			Settings struct {
+				Address string `json:"address"`
+				Port    int    `json:"port"`
+			} `json:"settings"`
+		} `json:"outbounds"`
+	}
+	if json.Unmarshal(data, &cfg) != nil {
+		return 0
+	}
+	for _, ob := range cfg.Outbounds {
+		if (ob.Protocol == "vless" || ob.Protocol == "vmess" || ob.Protocol == "trojan") && ob.Settings.Address == ip {
+			return ob.Settings.Port
+		}
+	}
+	return 0
 }
 
 func startPingMonitor(cfg *Config) {
